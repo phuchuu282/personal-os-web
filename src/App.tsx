@@ -29,9 +29,11 @@ import {
   SquarePen,
   CornerDownLeft,
   PanelLeftClose,
+  Wallet,
 } from "lucide-react";
 import { type Item, blank, day, fmt, colors, stages } from "./lib/data";
 import { Projects, Notes, Calendar } from "./components/views";
+import { MoneyReminders, Spending } from "./components/spending";
 import { SyncDialog, SyncLabel } from "./components/sync";
 import { TaskPanel } from "./components/taskPanel";
 import { TransferDialog } from "./components/transfer";
@@ -39,9 +41,12 @@ import Landscape from "./components/landscape";
 import { Button } from "./components/ui/button";
 import { changedFields, loadDraft, type Draft, storeDraft } from "./lib/draft";
 import { useLayer, usePage } from "./lib/history";
+import { yearOfDues } from "./lib/money";
 import { useSync, useWorkspace, workspace } from "./store";
-const pages = ["Hôm nay", "Dự án", "Lịch", "Ghi chú", "Trợ lý AI"],
-  icons = [Sun, Layers, CalendarDays, Notebook, Sparkles],
+const SPENDING = "Chi tiêu",
+  ASSISTANT = "Trợ lý AI",
+  pages = ["Hôm nay", "Dự án", "Lịch", "Ghi chú", SPENDING, ASSISTANT],
+  icons = [Sun, Layers, CalendarDays, Notebook, Wallet, Sparkles],
   // Dialogs are known by their titles.
   SETTINGS = "Cài đặt",
   SEARCH = "Tìm kiếm và lệnh",
@@ -97,6 +102,7 @@ export default function App() {
 }
 function Workspace() {
   const items = useWorkspace((s) => s.items),
+    money = useWorkspace((s) => s.money),
     name = useWorkspace((s) => s.name),
     savedLight = useWorkspace((s) => s.light),
     connected = useSync((s) => s.repo !== null);
@@ -249,7 +255,7 @@ function Workspace() {
         edit(blank("task"));
       }
       if (e.key === "a") assist(!!task || !panel);
-      if (/^[1-5]$/.test(e.key)) go(pages[+e.key - 1]);
+      if (/^[1-6]$/.test(e.key)) go(pages[+e.key - 1]);
     }
     window.addEventListener("keydown", keydown);
     return () => window.removeEventListener("keydown", keydown);
@@ -272,7 +278,7 @@ function Workspace() {
     color = (i: Item) =>
       colors[projects.findIndex((p) => p.id === i.project) % 4] || "#9293aa",
     project = (i: Item) => projects.find((p) => p.id === i.project)?.title,
-    full = page === pages[4],
+    full = page === ASSISTANT,
     brief =
       "Hôm nay bạn còn " +
       left.length +
@@ -508,6 +514,7 @@ function Workspace() {
           Xem kế hoạch trong ngày <ArrowRight />
         </button>
       </section>
+      <MoneyReminders money={money} today={today} open={() => go(SPENDING)} />
       <div className="bar">
         <h2>
           <Star className="gold" />
@@ -781,6 +788,8 @@ function Workspace() {
                 />
               ) : page === "Ghi chú" ? (
                 <Notes {...{ items, edit }} />
+              ) : page === SPENDING ? (
+                <Spending {...{ money, today, commit }} />
               ) : (
                 <Calendar
                   items={items.filter(
@@ -788,6 +797,8 @@ function Workspace() {
                   )}
                   edit={edit}
                   save={save}
+                  dues={yearOfDues(money)}
+                  openDue={() => go(SPENDING)}
                 />
               )}
             </div>
@@ -877,7 +888,7 @@ function Workspace() {
                 <p>
                   Ctrl / ⌘ K · Tìm kiếm và lệnh
                   <br />
-                  1–5 · Chuyển trang &nbsp; N · Thêm việc &nbsp; A · Trợ lý
+                  1–6 · Chuyển trang &nbsp; N · Thêm việc &nbsp; A · Trợ lý
                 </p>
                 <Button onClick={() => commit({ action: "profile", profile })}>
                   Lưu cài đặt

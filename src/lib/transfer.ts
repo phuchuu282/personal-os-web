@@ -6,7 +6,8 @@ import {
   type Data,
 } from "../storage/format";
 import { blank, type Item } from "./data";
-import { visibleItems } from "./workspace";
+import type { Money } from "./money";
+import { visibleItems, visibleMoney } from "./workspace";
 
 // The app forbids code made from text (see vite.config.ts), which zod would try.
 z.config({ jitless: true });
@@ -37,6 +38,41 @@ const item = z
       ).includes(i.status) &&
       (i.kind !== "event" || (i.date && i.end > i.time)),
   );
+
+const amount = z.number().int().nonnegative().nullable(),
+  month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
+  dayOfMonth = z.number().int().min(1).max(31);
+const moneyRecord = z.discriminatedUnion("kind", [
+  z.object({
+    id: z.literal("salary"),
+    kind: z.literal("salary"),
+    day: dayOfMonth.nullable(),
+    amount,
+  }),
+  z.object({
+    id: z.string().regex(/^period:\d{4}-(0[1-9]|1[0-2])$/),
+    kind: z.literal("period"),
+    start: z.iso.date(),
+    end: z.iso.date(),
+    salary: amount,
+    spent: amount,
+  }),
+  z.object({
+    id: z.uuid(),
+    kind: z.literal("card"),
+    name: z.string().trim().min(1),
+    day: dayOfMonth,
+    from: month,
+  }),
+  z.object({
+    id: z.string().startsWith("bill:"),
+    kind: z.literal("bill"),
+    card: z.uuid(),
+    month,
+    amount,
+    paid: z.boolean(),
+  }),
+]);
 
 const order = z.number(),
   deletedAt = z.string().nullable(),
@@ -136,6 +172,9 @@ function fromViecCuaToi(data: z.infer<typeof viecCuaToi>): Item[] {
   ];
 }
 
+const wrong = () =>
+  new StorageError("File này có mục không đúng định dạng nên không nhập được.");
+
 /**
  * Accepts a backup of this app, the data of Personal OS on the computer (what its
  * address /api/workspace shows), and a backup or data.json of "Việc của tôi".
@@ -149,10 +188,6 @@ export function readTransfer(raw: string): Item[] {
       "File này không phải file dữ liệu nên không đọc được.",
     );
   }
-  const wrong = () =>
-    new StorageError(
-      "File này có mục không đúng định dạng nên không nhập được.",
-    );
   if (Array.isArray(parsed?.tasks)) {
     const result = viecCuaToi.safeParse(parsed);
     if (!result.success) throw wrong();
@@ -182,9 +217,23 @@ export function readTransfer(raw: string): Item[] {
   );
 }
 
+/** Salary, periods and cards. Only backups of this app have them. */
+export function readMoney(raw: string): Money[] {
+  if (JSON.parse(raw)?.app !== "personal-os") return [];
+  const result = z
+    .array(moneyRecord)
+    .safeParse(visibleMoney(parseData(raw, "trong file")));
+  if (!result.success) throw wrong();
+  return result.data;
+}
+
 export function createBackup(data: Data): string {
   return serializeData(
-    { ...data, items: data.items.filter((i) => i.deletedAt === null) },
+    {
+      ...data,
+      items: data.items.filter((i) => i.deletedAt === null),
+      money: data.money.filter((m) => m.deletedAt === null),
+    },
     1,
   );
 }

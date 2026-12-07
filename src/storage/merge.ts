@@ -47,15 +47,22 @@ export function mergeData(mine: Data, theirs: Data): MergeResult {
     return own && order >= 0 ? own : other;
   }
 
-  const items = new Map(mine.items.map((item) => [item.id, item]));
-  const known = new Set(theirs.items.map((item) => item.id));
-  if (mine.items.some((item) => !known.has(item.id))) theirsBehind = true;
-  for (const item of theirs.items)
-    items.set(item.id, pick(items.get(item.id), item));
+  function combine<T extends Versioned & { id: string }>(
+    own: T[],
+    others: T[],
+  ): T[] {
+    const items = new Map(own.map((item) => [item.id, item]));
+    const known = new Set(others.map((item) => item.id));
+    if (own.some((item) => !known.has(item.id))) theirsBehind = true;
+    for (const item of others)
+      items.set(item.id, pick(items.get(item.id), item));
+    return [...items.values()];
+  }
 
   return {
     data: {
-      items: [...items.values()],
+      items: combine(mine.items, theirs.items),
+      money: combine(mine.money, theirs.money),
       profile: pick(mine.profile, theirs.profile),
     },
     mineBehind,

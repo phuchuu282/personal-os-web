@@ -53,6 +53,58 @@ beforeEach(() => {
   github = createFakeGitHub();
 });
 
+const card = (id: string, name = id) => ({
+  action: "save-money" as const,
+  record: { id, kind: "card" as const, name, day: 15, from: "2026-12" },
+});
+
+describe("money", () => {
+  it("reaches the other device, with edits and deletions", async () => {
+    const pc = await connectedDevice();
+    const phone = await connectedDevice();
+    pc.commit(card("a"));
+    phone.commit(card("b"));
+    for (const device of [pc, phone, pc]) await device.sync.syncNow();
+    expect(phone.state().money.map((m) => m.id)).toEqual(
+      expect.arrayContaining(["a", "b"]),
+    );
+    expect(pc.state().money).toHaveLength(2);
+
+    pc.commit({
+      action: "save-money",
+      record: {
+        id: "bill:a:2026-12",
+        kind: "bill",
+        card: "a",
+        month: "2026-12",
+        amount: 5,
+        paid: false,
+      },
+    });
+    pc.commit({ action: "delete-card", id: "a" });
+    phone.commit(card("b", "Thẻ B"));
+    for (const device of [pc, phone, pc]) await device.sync.syncNow();
+    for (const device of [pc, phone])
+      expect(device.state().money).toEqual([card("b", "Thẻ B").record]);
+  });
+
+  it("joins data from before there was any", async () => {
+    const pc = await connectedDevice();
+    pc.save({ id: "x", title: "Cũ" });
+    const { money: _m, ...old } = JSON.parse(pc.backend.getItem(DATA_KEY)!);
+    const raw = JSON.stringify({ ...old, version: 1 });
+    pc.backend.setItem(DATA_KEY, raw);
+    github.versions.push(raw);
+    pc.commit(card("a"));
+    await pc.sync.syncNow();
+    const phone = await connectedDevice();
+    expect(phone.titles()).toEqual(["Cũ"]);
+    expect(phone.state().money).toEqual([card("a").record]);
+    // An older app must refuse this file instead of dropping the money.
+    expect(JSON.parse(github.versions.at(-1)!).version).toBe(2);
+  });
+});
+
 describe("sync between two devices", () => {
   it("brings edits from one device to the other, both ways", async () => {
     const pc = await connectedDevice();

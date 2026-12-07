@@ -3,14 +3,17 @@ import {
   type Data,
   type Profile,
   type Stored,
+  type StoredMoney,
   StorageError,
 } from "../storage/format";
 import type { LocalStorage } from "../storage/localStorage";
 import { type Move, ordersAfterMove } from "./board";
 import type { Item } from "./data";
+import type { Money } from "./money";
 
 export interface State {
   items: Item[];
+  money: Money[];
   name: string;
   light: boolean;
   /** Why the data on this device could not be read. Nothing is overwritten then. */
@@ -22,11 +25,14 @@ export type Change =
   | { action: "delete"; id: string }
   | { action: "profile"; profile: Pick<Profile, "name" | "light"> }
   /** Adds the items that are missing here, and leaves all others alone. */
-  | { action: "import"; items: Item[] }
+  | { action: "import"; items: Item[]; money?: Money[] }
   | { action: "undo-import"; ids: string[] }
+  | { action: "save-money"; record: Money }
+  /** Takes the bills of the card along. */
+  | { action: "delete-card"; id: string }
   | Move;
 
-const alive = (i: Stored) => i.deletedAt === null;
+const alive = (i: Stored | StoredMoney) => i.deletedAt === null;
 /** The id settles equal orders, so that every device shows the same sequence. */
 const byOrder = (a: Stored, b: Stored) =>
   a.order - b.order || (a.id < b.id ? -1 : 1);
@@ -43,7 +49,7 @@ const editTime = (previous?: { updatedAt: string }) =>
 function edited(i: Stored, changes: Partial<Stored>): Stored {
   return { ...i, ...changes, updatedAt: editTime(i) };
 }
-function deleted(i: Stored): Stored {
+function deleted<T extends Stored | StoredMoney>(i: T): T {
   const now = editTime(i);
   return { ...i, updatedAt: now, deletedAt: now };
 }
@@ -58,6 +64,11 @@ export function visibleItems(data: Data): Item[] {
     i.project && !projects.has(i.project) ? { ...i, project: "" } : i,
   );
 }
+
+export const visibleMoney = (data: Data): Money[] =>
+  data.money
+    .filter(alive)
+    .map(({ updatedAt: _u, deletedAt: _d, ...m }) => m as Money);
 
 /** Returns the same object when there is nothing to change. */
 export function applyChange(data: Data, change: Change): Data {
@@ -74,6 +85,20 @@ export function applyChange(data: Data, change: Change): Data {
     updatedAt: editTime(stored.get(i.id)),
     deletedAt: null,
   });
+
+  const money = new Map(data.money.map((m) => [m.id, m]));
+  const putMoney = (to: Data, changes: StoredMoney[]): Data => {
+    if (!changes.length) return to;
+    for (const m of changes) money.set(m.id, m);
+    return { ...to, money: [...money.values()] };
+  };
+  const tracked = (m: Money): StoredMoney => ({
+    ...m,
+    updatedAt: editTime(money.get(m.id)),
+    deletedAt: null,
+  });
+  const missing = (own: Stored | StoredMoney | undefined) =>
+    !own || !alive(own);
 
   switch (change.action) {
     case "save": {
@@ -115,20 +140,37 @@ export function applyChange(data: Data, change: Change): Data {
         profile: { ...change.profile, updatedAt: editTime(data.profile) },
       };
     case "import":
-      return put(
-        change.items
-          .filter((i) => {
-            const own = stored.get(i.id);
-            return !own || !alive(own);
-          })
-          .map(added),
+      return putMoney(
+        put(change.items.filter((i) => missing(stored.get(i.id))).map(added)),
+        (change.money ?? [])
+          .filter((m) => missing(money.get(m.id)))
+          .map(tracked),
       );
     case "undo-import":
-      return put(
-        change.ids
-          .map((id) => stored.get(id))
-          .filter((i) => i !== undefined)
-          .filter(alive)
+      return putMoney(
+        put(
+          change.ids
+            .map((id) => stored.get(id))
+            .filter((i) => i !== undefined)
+            .filter(alive)
+            .map(deleted),
+        ),
+        data.money
+          .filter((m) => alive(m) && change.ids.includes(m.id))
+          .map(deleted),
+      );
+    case "save-money":
+      return putMoney(data, [tracked(change.record)]);
+    case "delete-card":
+      return putMoney(
+        data,
+        data.money
+          .filter(
+            (m) =>
+              alive(m) &&
+              (m.id === change.id ||
+                (m.kind === "bill" && m.card === change.id)),
+          )
           .map(deleted),
       );
   }
@@ -141,6 +183,7 @@ export function applyChange(data: Data, change: Change): Data {
 export function createWorkspace(local: LocalStorage, onSaved = () => {}) {
   const store = createStore<State>()(() => ({
     items: [],
+    money: [],
     name: "",
     light: false,
     failed: null,
@@ -148,7 +191,13 @@ export function createWorkspace(local: LocalStorage, onSaved = () => {}) {
 
   function show(data: Data) {
     const { name, light } = data.profile;
-    store.setState({ items: visibleItems(data), name, light, failed: null });
+    store.setState({
+      items: visibleItems(data),
+      money: visibleMoney(data),
+      name,
+      light,
+      failed: null,
+    });
   }
 
   return {

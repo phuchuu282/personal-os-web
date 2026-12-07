@@ -1,10 +1,10 @@
 import type { Item } from "../lib/data";
+import type { Money } from "../lib/money";
 
 /** Why something could not be read or saved, in words for the user. */
 export class StorageError extends Error {}
 
-export interface Stored extends Item {
-  order: number;
+interface Tracked {
   updatedAt: string;
   /**
    * Set when the item is deleted. It stays in storage, so that another device learns
@@ -12,6 +12,10 @@ export interface Stored extends Item {
    */
   deletedAt: string | null;
 }
+export interface Stored extends Item, Tracked {
+  order: number;
+}
+export type StoredMoney = Money & Tracked;
 
 export interface Profile {
   name: string;
@@ -21,14 +25,16 @@ export interface Profile {
 
 export interface Data {
   items: Stored[];
+  money: StoredMoney[];
   profile: Profile;
 }
 
 /** Raise this when a change to the data would confuse an older version of the app. */
-const VERSION = 1;
+const VERSION = 2;
 
 export const emptyData = (): Data => ({
   items: [],
+  money: [],
   // The oldest possible edit: any other device knows better.
   profile: { name: "", light: false, updatedAt: new Date(0).toISOString() },
 });
@@ -47,12 +53,18 @@ export function parseData(raw: string, place: string): Data {
     );
   if (
     parsed?.app !== "personal-os" ||
-    parsed.version !== VERSION ||
+    // Version 1 had no money.
+    ![1, VERSION].includes(Number(parsed.version)) ||
     !Array.isArray(parsed.items) ||
+    (parsed.version === VERSION && !Array.isArray(parsed.money)) ||
     !parsed.profile
   )
     throw new StorageError(`Dữ liệu ${place} không đúng định dạng của app.`);
-  return { items: parsed.items, profile: parsed.profile };
+  return {
+    items: parsed.items,
+    money: parsed.money ?? [],
+    profile: parsed.profile,
+  };
 }
 
 export function serializeData(data: Data, indent?: number): string {

@@ -1039,11 +1039,63 @@ aside {
   resize: none;
   line-height: 1.6;
 }
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
+  gap: 12px;
+}
+.spending .card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 13px;
+}
+.spending .card :is(.bar, .wrap, small) {
+  margin: 0;
+}
+.spending .bar > span {
+  text-align: right;
+}
+.spending .card :is(input, select) {
+  display: block;
+  width: 100%;
+  height: 40px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  padding: 0 9px;
+  border-radius: 7px;
+  margin-top: 5px;
+}
+.spending .undo {
+  color: var(--purple);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.spending .card.salary,
+.spending .card.period {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+}
+.spending .period {
+  margin-top: 12px;
+}
+.spending .period p {
+  line-height: 40px;
+  margin-top: 5px;
+}
+.spending .left {
+  font-weight: 600;
+  font-size: 15px;
+}
+.spending .left:not(.red) {
+  color: var(--text);
+}
 /* iPhones zoom into anything smaller. */
 @media (pointer: coarse) {
   .composer textarea,
   .search input,
   .details :is(input:not(.name), textarea, select),
+  .spending .card :is(input, select),
   .dialog :is(input, textarea, select) {
     font-size: 16px;
   }

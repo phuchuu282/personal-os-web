@@ -2,7 +2,8 @@ import { useRef, useState } from "react";
 import { Download, Upload } from "lucide-react";
 import { day, type Item } from "../lib/data";
 import { saveFile } from "../lib/saveFile";
-import { createBackup, readTransfer } from "../lib/transfer";
+import type { Money } from "../lib/money";
+import { createBackup, readMoney, readTransfer } from "../lib/transfer";
 import { StorageError } from "../storage/format";
 import { readData, useWorkspace, workspace } from "../store";
 import { Button } from "./ui/button";
@@ -12,10 +13,15 @@ const KINDS = {
   task: "việc",
   event: "sự kiện",
   note: "ghi chú",
+  salary: "cài đặt lương",
+  period: "kỳ chi tiêu",
+  card: "thẻ tín dụng",
+  bill: "lần đóng thẻ",
 };
 
 /** For example "2 dự án, 5 việc". */
-const count = (items: Item[]) =>
+type Entry = Item | Money;
+const count = (items: Entry[]) =>
   Object.entries(KINDS)
     .map(([kind, name]) => ({
       name,
@@ -30,15 +36,20 @@ const sibling = () => localStorage.getItem("qlcv:data");
 
 export function TransferDialog() {
   const own = useWorkspace((s) => s.items),
+    ownMoney = useWorkspace((s) => s.money),
     picker = useRef<HTMLInputElement>(null),
-    [found, review] = useState<{ from: string; items: Item[] } | null>(null),
-    [added, finish] = useState<Item[] | null>(null),
+    [found, review] = useState<{
+      from: string;
+      items: Item[];
+      money: Money[];
+    } | null>(null),
+    [added, finish] = useState<Entry[] | null>(null),
     [error, warn] = useState("");
 
   function read(from: string, raw: string) {
     warn("");
     try {
-      review({ from, items: readTransfer(raw) });
+      review({ from, items: readTransfer(raw), money: readMoney(raw) });
     } catch (e) {
       warn(
         e instanceof StorageError ? e.message : "Không đọc được dữ liệu này.",
@@ -71,12 +82,15 @@ export function TransferDialog() {
     );
 
   if (found) {
-    const known = new Set(own.map((i) => i.id)),
-      missing = found.items.filter((i) => !known.has(i.id));
+    const known = new Set([...own, ...ownMoney].map((i) => i.id)),
+      items = found.items.filter((i) => !known.has(i.id)),
+      money = found.money.filter((m) => !known.has(m.id)),
+      missing = [...items, ...money];
     return (
       <>
         <p>
-          <b>{found.from}</b> có {count(found.items) || "0 mục"}.{" "}
+          <b>{found.from}</b> có{" "}
+          {count([...found.items, ...found.money]) || "0 mục"}.{" "}
           {missing.length
             ? `Sẽ thêm ${count(missing)} chưa có ở đây. Mọi thứ đang có được giữ nguyên.`
             : "Không thiếu mục nào so với ở đây."}
@@ -88,7 +102,8 @@ export function TransferDialog() {
             onClick={() => {
               const failed = workspace.commit({
                 action: "import",
-                items: missing,
+                items,
+                money,
               });
               warn(failed ?? "");
               if (!failed) finish(missing);

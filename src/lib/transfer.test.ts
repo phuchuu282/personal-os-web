@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createLocalStorage } from "../storage/localStorage";
 import { blank, type Item } from "./data";
-import { createBackup, readTransfer } from "./transfer";
+import { createBackup, readMoney, readTransfer } from "./transfer";
 import { createWorkspace } from "./workspace";
 
 const uuid = (n: number) =>
@@ -158,6 +158,35 @@ describe("Personal OS", () => {
     expect(device.getState().items.map((i) => i.title)).toEqual(["Đã sửa"]);
     device.commit({ action: "import", items });
     expect(device.getState().items).toHaveLength(2);
+  });
+
+  it("restores money from a backup, and can undo that", () => {
+    const device = createDevice(),
+      other = createDevice(),
+      salary = {
+        id: "salary" as const,
+        kind: "salary" as const,
+        day: 7,
+        amount: 15_000_000,
+      },
+      card = {
+        id: uuid(1),
+        kind: "card" as const,
+        name: "Thẻ A",
+        day: 15,
+        from: "2026-12",
+      };
+    device.commit({ action: "save-money", record: salary });
+    device.commit({ action: "save-money", record: card });
+    const money = readMoney(createBackup(device.local.read()));
+    expect(money).toEqual([salary, card]);
+    const own = { ...salary, day: 10 };
+    other.commit({ action: "save-money", record: own });
+    other.commit({ action: "import", items: [], money });
+    expect(other.getState().money).toEqual([own, card]);
+    other.commit({ action: "undo-import", ids: [card.id] });
+    expect(other.getState().money).toEqual([own]);
+    expect(readMoney(JSON.stringify({ items: [] }))).toEqual([]);
   });
 
   it("removes links to projects that are not in the file", () => {

@@ -17,6 +17,7 @@ import {
   NotebookPen,
 } from "lucide-react";
 import { type Item, blank, day, fmt, colors } from "../lib/data";
+import { dong, type Due } from "../lib/money";
 import { Button } from "./ui/button";
 type Props = {
   items: Item[];
@@ -265,7 +266,13 @@ export function Notes({ items, edit }: Omit<Props, "save">) {
     </>
   );
 }
-export function Calendar({ items, edit, save }: Props) {
+export function Calendar({
+  items,
+  edit,
+  save,
+  dues,
+  openDue,
+}: Props & { dues: Due[]; openDue: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const d = new Draggable(ref.current!, {
@@ -360,6 +367,7 @@ export function Calendar({ items, edit, save }: Props) {
           eventClick={(a) => {
             const i = items.find((i) => i.id === a.event.id);
             if (i) edit(i);
+            else openDue();
           }}
           events={items
             .filter((i) => ["task", "event"].includes(i.kind) && i.date)
@@ -379,6 +387,18 @@ export function Calendar({ items, edit, save }: Props) {
                     end: i.date + "T" + i.end,
                     color: "#6258b6",
                   },
+            )
+            .concat(
+              dues.map(({ card, bill, date }) => ({
+                id: bill.id,
+                title:
+                  "Đóng " +
+                  card.name +
+                  (bill.amount === null ? "" : " · " + dong(bill.amount)),
+                start: date,
+                allDay: true,
+                color: "#a8434d",
+              })),
             )}
         />
       </div>
