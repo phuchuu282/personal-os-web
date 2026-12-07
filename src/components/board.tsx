@@ -158,7 +158,7 @@ export function Board({
           if (active.status !== m.status || next !== m.before) move(m);
         }}
       >
-        <div className="tiles">
+        <div className={"tiles board " + (active ? "dragging" : "")}>
           {stages.map((s) => (
             <Column key={s} status={s} end={drop?.status === s && !drop.before}>
               {tasks

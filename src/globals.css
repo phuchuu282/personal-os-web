@@ -940,6 +940,30 @@ main,
   margin-bottom: -3px;
 }
 
+/* On a phone the columns stay side by side; the next one peeks in from the edge. */
+@media (max-width: 640px) {
+  .board {
+    grid-template-columns: none;
+    grid-auto-flow: column;
+    grid-auto-columns: 74%;
+    gap: 10px;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x proximity;
+    scroll-padding-inline: 18px;
+    margin-inline: -18px;
+    padding: 2px 18px 10px;
+  }
+  .board .column {
+    min-height: 220px;
+    scroll-snap-align: start;
+  }
+  /* Snapping would fight the scrolling at the edge while a card is dragged. */
+  .board.dragging {
+    scroll-snap-type: none;
+  }
+}
+
 button.badge {
   white-space: nowrap;
 }
