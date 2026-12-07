@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   DndContext,
   DragOverlay,
@@ -12,10 +12,19 @@ import {
   type CollisionDetection,
   type DragMoveEvent,
 } from "@dnd-kit/core";
-import { GripVertical } from "lucide-react";
-import { fmt, stages, type Item } from "../lib/data";
+import { AlignLeft, Calendar, Flag } from "lucide-react";
+import { near, stages, type Item } from "../lib/data";
 import { vi } from "../lib/vi";
 import type { Move } from "../lib/board";
+import { HOLD, type TaskActions } from "./taskRow";
+
+const dots: Record<string, string> = {
+    Todo: "#8e8e98",
+    "In Progress": "#0a84ff",
+    Done: "#30d158",
+  },
+  /** Holding a card this long picks it up. */
+  PICK_UP = 180;
 
 const locate: CollisionDetection = (args) => {
   const hit = pointerWithin(args)[0],
@@ -45,24 +54,45 @@ function target(e: DragMoveEvent): Move | null {
       }
     : null;
 }
-function Text({ item }: { item: Item }) {
+function Text({ item, today }: { item: Item; today: string }) {
+  const done = item.status === "Done",
+    late = item.date < today ? "red" : item.date === today ? "gold" : "";
   return (
-    <span className="grow text-left">
-      {item.title}
+    <>
+      <b className={done ? "strike" : ""}>{item.title}</b>
       <small>
-        {vi(item.priority)} · {fmt(item.date)}
+        {item.date && (
+          <span className={done ? "" : late}>
+            <Calendar />
+            {near(item.date, today)}
+          </span>
+        )}
+        {item.priority === "High" && !done && (
+          <span className="red">
+            <Flag />
+            Cao
+          </span>
+        )}
+        {item.body.trim() && (
+          <span>
+            <AlignLeft />
+            Ghi chú
+          </span>
+        )}
       </small>
-    </span>
+    </>
   );
 }
 function Card({
   item,
-  edit,
+  today,
+  act,
   line,
   selected,
 }: {
   item: Item;
-  edit: (i: Item) => void;
+  today: string;
+  act: TaskActions;
   line: boolean;
   selected: boolean;
 }) {
@@ -74,28 +104,36 @@ function Card({
       data-task={item.id}
       {...d.attributes}
       {...d.listeners}
-      aria-label={"Di chuyển " + item.title}
-      aria-description="Kéo để di chuyển. Bấm để mở chi tiết và ghi chú."
-      onClick={() => edit(item)}
-      onContextMenu={(e) => e.preventDefault()}
+      aria-description="Bấm để mở chi tiết. Kéo để di chuyển."
+      onClick={() => act.open(item)}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        // After holding a finger the menu comes with letting go, see onDragEnd.
+        if (!d.isDragging)
+          act.menu(item, {
+            box: e.currentTarget.getBoundingClientRect(),
+            mouse: { x: e.clientX, y: e.clientY },
+          });
+      }}
       className={
-        "card boardCard " +
+        "boardCard " +
         (selected ? "selected " : "") +
         (d.isDragging ? "dragSource " : "") +
         (line ? "insertBefore" : "")
       }
     >
-      <GripVertical />
-      <Text item={item} />
+      <Text {...{ item, today }} />
     </button>
   );
 }
 function Column({
   status,
+  count,
   children,
   end,
 }: {
   status: string;
+  count: number;
   children: React.ReactNode;
   end: boolean;
 }) {
@@ -106,7 +144,11 @@ function Column({
       aria-label={vi(status)}
       className={"column " + (d.isOver ? "active" : "")}
     >
-      <h3>{vi(status)}</h3>
+      <h3>
+        <i style={{ background: dots[status] }} />
+        {vi(status)}
+        <span>{count}</span>
+      </h3>
       {children}
       <div className={end ? "insertEnd" : ""} />
     </section>
@@ -114,21 +156,24 @@ function Column({
 }
 export function Board({
   tasks,
-  edit,
+  today,
+  act,
   move,
   selected,
 }: {
   tasks: Item[];
-  edit: (i: Item) => void;
+  today: string;
+  act: TaskActions;
   move: (m: Move) => void;
   selected?: string;
 }) {
   const [id, start] = useState(""),
-    [drop, mark] = useState<Move | null>(null);
+    [drop, mark] = useState<Move | null>(null),
+    pickedUp = useRef(0);
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
     useSensor(TouchSensor, {
-      activationConstraint: { delay: 180, tolerance: 9 },
+      activationConstraint: { delay: PICK_UP, tolerance: 9 },
     }),
   );
   const active = tasks.find((i) => i.id === id);
@@ -137,53 +182,69 @@ export function Board({
     mark(null);
   }
   return (
-    <>
-      <small className="boardHelp">
-        Kéo thẻ để đổi cột hoặc thứ tự. Bấm để mở chi tiết và ghi chú. Trên màn
-        hình cảm ứng, nhấn giữ rồi kéo.
-      </small>
-      <DndContext
-        sensors={sensors}
-        collisionDetection={locate}
-        onDragStart={(e) => start(String(e.active.id))}
-        onDragMove={(e) => mark(target(e))}
-        onDragCancel={reset}
-        onDragEnd={(e) => {
-          const m = target(e);
-          reset();
-          if (!m || !active) return;
-          const column = tasks.filter((i) => i.status === active.status);
-          const next =
-            column[column.findIndex((i) => i.id === active.id) + 1]?.id ?? null;
-          if (active.status !== m.status || next !== m.before) move(m);
-        }}
-      >
-        <div className={"tiles board " + (active ? "dragging" : "")}>
-          {stages.map((s) => (
-            <Column key={s} status={s} end={drop?.status === s && !drop.before}>
-              {tasks
-                .filter((i) => i.status === s)
-                .map((i) => (
-                  <Card
-                    key={i.id}
-                    item={i}
-                    edit={edit}
-                    line={drop?.before === i.id}
-                    selected={i.id === selected}
-                  />
-                ))}
+    <DndContext
+      sensors={sensors}
+      collisionDetection={locate}
+      onDragStart={(e) => {
+        pickedUp.current = performance.now();
+        start(String(e.active.id));
+      }}
+      onDragMove={(e) => mark(target(e))}
+      onDragCancel={reset}
+      onDragEnd={(e) => {
+        const m = target(e);
+        reset();
+        if (!active) return;
+        // Held without moving: a slow tap, or a wish for the menu.
+        if (
+          "touches" in e.activatorEvent &&
+          Math.hypot(e.delta.x, e.delta.y) < 8
+        ) {
+          const box = document
+            .querySelector(`[data-task="${active.id}"]`)
+            ?.getBoundingClientRect();
+          if (performance.now() - pickedUp.current < HOLD - PICK_UP)
+            act.open(active);
+          else if (box) act.menu(active, { box });
+          return;
+        }
+        if (!m) return;
+        const column = tasks.filter((i) => i.status === active.status);
+        const next =
+          column[column.findIndex((i) => i.id === active.id) + 1]?.id ?? null;
+        if (active.status !== m.status || next !== m.before) move(m);
+      }}
+    >
+      <div className={"board " + (active ? "dragging" : "")}>
+        {stages.map((s) => {
+          const column = tasks.filter((i) => i.status === s);
+          return (
+            <Column
+              key={s}
+              status={s}
+              count={column.length}
+              end={drop?.status === s && !drop.before}
+            >
+              {column.map((i) => (
+                <Card
+                  key={i.id}
+                  item={i}
+                  line={drop?.before === i.id}
+                  selected={i.id === selected}
+                  {...{ today, act }}
+                />
+              ))}
             </Column>
-          ))}
-        </div>
-        <DragOverlay dropAnimation={null}>
-          {active ? (
-            <div className="card boardCard floating">
-              <GripVertical />
-              <Text item={active} />
-            </div>
-          ) : null}
-        </DragOverlay>
-      </DndContext>
-    </>
+          );
+        })}
+      </div>
+      <DragOverlay dropAnimation={null}>
+        {active ? (
+          <div className="boardCard floating">
+            <Text item={active} today={today} />
+          </div>
+        ) : null}
+      </DragOverlay>
+    </DndContext>
   );
 }

@@ -53,39 +53,32 @@ beforeEach(() => {
   github = createFakeGitHub();
 });
 
-const card = (id: string, name = id) => ({
+const cycle = (month: string, salary: number) => ({
   action: "save-money" as const,
-  record: { id, kind: "card" as const, name, day: 15, from: "2026-12" },
+  record: {
+    id: "cycle:" + month,
+    kind: "cycle" as const,
+    salary,
+    allowance: null,
+    debt: null,
+    statement: null,
+    paid: null,
+  },
 });
 
 describe("money", () => {
-  it("reaches the other device, with edits and deletions", async () => {
+  it("reaches the other device, with edits", async () => {
     const pc = await connectedDevice();
     const phone = await connectedDevice();
-    pc.commit(card("a"));
-    phone.commit(card("b"));
+    pc.commit(cycle("2026-12", 1));
+    phone.commit(cycle("2026-11", 2));
     for (const device of [pc, phone, pc]) await device.sync.syncNow();
-    expect(phone.state().money.map((m) => m.id)).toEqual(
-      expect.arrayContaining(["a", "b"]),
-    );
-    expect(pc.state().money).toHaveLength(2);
-
-    pc.commit({
-      action: "save-money",
-      record: {
-        id: "bill:a:2026-12",
-        kind: "bill",
-        card: "a",
-        month: "2026-12",
-        amount: 5,
-        paid: false,
-      },
-    });
-    pc.commit({ action: "delete-card", id: "a" });
-    phone.commit(card("b", "Thẻ B"));
-    for (const device of [pc, phone, pc]) await device.sync.syncNow();
+    phone.commit(cycle("2026-12", 3));
+    for (const device of [phone, pc]) await device.sync.syncNow();
     for (const device of [pc, phone])
-      expect(device.state().money).toEqual([card("b", "Thẻ B").record]);
+      expect(
+        [...device.state().money].sort((a, b) => (a.id < b.id ? -1 : 1)),
+      ).toEqual([cycle("2026-11", 2).record, cycle("2026-12", 3).record]);
   });
 
   it("joins data from before there was any", async () => {
@@ -95,11 +88,11 @@ describe("money", () => {
     const raw = JSON.stringify({ ...old, version: 1 });
     pc.backend.setItem(DATA_KEY, raw);
     github.versions.push(raw);
-    pc.commit(card("a"));
+    pc.commit(cycle("2026-12", 1));
     await pc.sync.syncNow();
     const phone = await connectedDevice();
     expect(phone.titles()).toEqual(["Cũ"]);
-    expect(phone.state().money).toEqual([card("a").record]);
+    expect(phone.state().money).toEqual([cycle("2026-12", 1).record]);
     // An older app must refuse this file instead of dropping the money.
     expect(JSON.parse(github.versions.at(-1)!).version).toBe(2);
   });

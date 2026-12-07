@@ -1,161 +1,198 @@
 import { describe, expect, it } from "vitest";
 import {
-  type Bill,
-  type Card,
-  changeCard,
-  dateIn,
-  firstMonth,
-  lastPaid,
+  type Cycle,
+  currentMonth,
+  cycleOf,
+  daysOf,
+  earlierCycles,
+  keyDates,
   type Money,
-  openDues,
-  periods,
   readAmount,
   reminders,
-  yearOfDues,
+  settingsOf,
 } from "./money";
 
-const salary = (day: number | null, amount: number | null = 15_000_000) =>
-  ({ id: "salary", kind: "salary", day, amount }) as const;
-const period = (month: string, more: object = {}): Money => ({
-  id: "period:" + month,
-  kind: "period",
-  start: month + "-07",
-  end: "2027-01-06",
-  salary: null,
-  spent: null,
+const days = { payday: 10, statement: 22, due: 6 };
+const settings = (more: object = {}): Money => ({
+  id: "settings",
+  kind: "settings",
+  ...days,
   ...more,
 });
-const card = (day = 15, from = "2026-12", id = "c"): Card => ({
-  id,
-  kind: "card",
-  name: "Thẻ " + id,
-  day,
-  from,
+const cycle = (month: string, more: Partial<Cycle> = {}): Cycle => ({
+  id: "cycle:" + month,
+  kind: "cycle",
+  salary: null,
+  allowance: null,
+  debt: null,
+  statement: null,
+  paid: null,
+  ...more,
 });
-const bill = (month: string, paid: boolean, amount: number | null): Bill => ({
-  id: "bill:c:" + month,
-  kind: "bill",
-  card: "c",
-  month,
-  amount,
-  paid,
+const december = cycle("2026-12", {
+  salary: 20_000_000,
+  allowance: 8_000_000,
+  debt: 1_200_000,
 });
+const whats = (money: Money[], today: string) =>
+  reminders(money, today).map((r) => r.what + " " + r.cycle.month);
 
-describe("pay periods", () => {
-  it("run from payday to the day before the next one", () => {
-    expect(periods([salary(7)], "2027-01-06")[0]).toMatchObject({
-      start: "2026-12-07",
-      end: "2027-01-06",
-      finished: false,
+describe("dates", () => {
+  it("run from payday to the day before the next, with one statement inside", () => {
+    expect(cycleOf([], days, "2026-12")).toMatchObject({
+      start: "2026-12-10",
+      end: "2027-01-09",
+      next: "2027-01-10",
+      statementDate: "2026-12-22",
+      dueDate: "2027-01-06",
     });
-    expect(periods([salary(7)], "2027-01-07").slice(0, 2)).toMatchObject([
-      { start: "2027-01-07", end: "2027-02-06", finished: false },
-      { start: "2026-12-07", end: "2027-01-06", finished: true },
-    ]);
+    expect(currentMonth(days, "2027-01-09")).toBe("2026-12");
+    expect(currentMonth(days, "2027-01-10")).toBe("2027-01");
+  });
+
+  it("find the statement also when it comes early in the month", () => {
+    expect(
+      cycleOf([], { payday: 25, statement: 5, due: 20 }, "2026-12"),
+    ).toMatchObject({ statementDate: "2027-01-05", dueDate: "2027-01-20" });
   });
 
   it("leave no gap when the payday is missing in a short month", () => {
-    expect(periods([salary(31)], "2027-03-15").slice(0, 2)).toMatchObject([
-      { start: "2027-02-28", end: "2027-03-30" },
-      { start: "2027-01-31", end: "2027-02-27" },
-    ]);
+    const late = { payday: 31, statement: 10, due: 25 };
+    expect(cycleOf([], late, "2027-01").end).toBe("2027-02-27");
+    expect(cycleOf([], late, "2027-02").start).toBe("2027-02-28");
   });
 
-  it("show what is left, also below zero, with the salary of that period", () => {
-    const left = (more: object) =>
-      periods([salary(7), period("2026-12", more)], "2027-01-07")[1].left;
-    expect(left({ spent: 11_200_000 })).toBe(3_800_000);
-    expect(left({ spent: 16_000_000 })).toBe(-1_000_000);
-    expect(left({ spent: 16_000_000, salary: 20_000_000 })).toBe(4_000_000);
-    expect(left({})).toBeNull();
-    expect(left({ spent: 0 })).toBe(15_000_000);
+  it("must all be chosen, with the card due before the next payday", () => {
+    expect(daysOf([])).toBeNull();
+    expect(daysOf([settings({ due: null })])).toBeNull();
+    expect(daysOf([settings({ due: 15 })])).toBe("order");
+    expect(daysOf([settings({ due: 10 })])).toBe("order");
+    expect(daysOf([settings()])).toEqual(days);
   });
 
-  it("go back to the first one filled in, with the dates it had then", () => {
-    const list = periods(
-      [
-        salary(10),
-        period("2026-09", { end: "2026-10-06", spent: 1 }),
-        period("2026-11"),
-      ],
-      "2026-12-20",
-    );
-    expect(list.map((p) => p.start)).toEqual([
-      "2026-12-10",
-      "2026-11-10",
-      "2026-10-10",
-      "2026-09-07",
-    ]);
-    expect(list[3].end).toBe("2026-10-06");
-  });
-
-  it("need a payday", () => {
-    expect(periods([], "2026-12-07")).toEqual([]);
-    expect(periods([salary(null)], "2026-12-07")).toEqual([]);
-  });
-
-  it("ask for the total of the last one until it is filled in", () => {
-    expect(reminders([salary(7)], "2027-01-07").period?.id).toBe(
-      "period:2026-12",
-    );
-    expect(
-      reminders([salary(7), period("2026-12", { spent: 0 })], "2027-01-07")
-        .period,
-    ).toBeNull();
-    expect(reminders([], "2027-01-07").period).toBeNull();
+  it("take over what the first version of the page knew", () => {
+    const old: Money[] = [
+      { id: "salary", kind: "salary", day: 10 },
+      { id: "x", kind: "card", day: 6 },
+    ];
+    expect(settingsOf(old)).toEqual(settings({ statement: null }));
+    expect(settingsOf([...old, settings()])).toEqual(settings());
   });
 });
 
-describe("credit cards", () => {
-  it("start with the first day that is not over", () => {
-    expect(firstMonth(7, "2026-12-07")).toBe("2026-12");
-    expect(firstMonth(6, "2026-12-07")).toBe("2027-01");
-    expect(dateIn("2028-02", 30)).toBe("2028-02-29");
-  });
-
-  it("go on to the next month once paid, and back when that was a mistake", () => {
-    const money = [card(), bill("2026-12", true, 5)],
-      [due] = openDues(money);
-    expect(due).toMatchObject({
-      date: "2027-01-15",
-      bill: { amount: null, paid: false },
+describe("a cycle", () => {
+  it("counts exactly what was bought with the card from payday to payday", () => {
+    const open = [{ ...december, statement: 3_200_000 }];
+    expect(cycleOf(open, days, "2026-12")).toMatchObject({
+      kept: 12_000_000,
+      before: 2_000_000,
+      after: null,
+      card: 2_000_000,
+      rest: 6_000_000,
+      closed: false,
     });
-    expect(lastPaid(money, due)).toEqual(money[1]);
-    const [back] = openDues([card(), bill("2026-12", false, 5)]);
-    expect(back).toMatchObject({ date: "2026-12-15", bill: { amount: 5 } });
-    expect(lastPaid([card()], back)).toBeNull();
-  });
-
-  it("are announced three days ahead and stay while overdue", () => {
-    const count = (today: string) => reminders([card()], today).dues.length;
     expect(
-      ["2026-12-11", "2026-12-12", "2026-12-15", "2027-02-01"].map(count),
-    ).toEqual([0, 1, 1, 1]);
+      cycleOf(
+        [...open, cycle("2027-01", { debt: 1_500_000 })],
+        days,
+        "2026-12",
+      ),
+    ).toMatchObject({
+      after: 1_500_000,
+      card: 3_500_000,
+      rest: 4_500_000,
+      closed: true,
+    });
   });
 
-  it("list the most urgent one first", () => {
+  it("counts every purchase once over several cycles", () => {
+    // debt on payday, then the statement, month after month
+    const money = [
+      cycle("2026-10", { debt: 100, statement: 350 }),
+      cycle("2026-11", { debt: 80, statement: 300 }),
+      cycle("2026-12", { debt: 120, statement: 200 }),
+      cycle("2027-01", { debt: 60 }),
+    ];
+    const total = ["2026-10", "2026-11", "2026-12"]
+      .map((m) => cycleOf(money, days, m).card)
+      .reduce((a, b) => a + b);
+    // all statements, less what was owed before, plus what is owed now
+    expect(total).toBe(350 + 300 + 200 - 100 + 60);
+  });
+
+  it("knows nothing about the card without the debt on payday", () => {
     expect(
-      openDues([card(20), card(9, "2026-12", "b")]).map((d) => d.card.id),
-    ).toEqual(["b", "c"]);
+      cycleOf(
+        [
+          cycle("2026-12", { allowance: 8, statement: 5 }),
+          cycle("2027-01", { debt: 3 }),
+        ],
+        days,
+        "2026-12",
+      ),
+    ).toMatchObject({ before: null, card: 0, rest: 8, closed: false });
   });
 
-  it("appear in the calendar for a year, without what is paid", () => {
-    const dates = yearOfDues([card(31), bill("2026-12", true, 5)]).map(
-      (d) => d.date,
-    );
-    expect(dates).toHaveLength(12);
-    expect(dates.slice(0, 2)).toEqual(["2027-01-31", "2027-02-28"]);
+  it("says when the card went over the allowance, and when amounts cannot be right", () => {
+    const c = (more: Partial<Cycle>) =>
+      cycleOf([{ ...december, ...more }], days, "2026-12");
+    expect(c({ statement: 10_200_000 }).rest).toBe(-1_000_000);
+    expect(c({ statement: 1_000_000 })).toMatchObject({ odd: true, card: 0 });
+    expect(c({ statement: 1_200_000 })).toMatchObject({ odd: false, card: 0 });
   });
 
-  it("move to a corrected day this month, but never skip a bill", () => {
-    const change = (money: Money[], own: Card, day: number) =>
-      changeCard(money, own, { name: "x", day }, "2026-12-07").from;
-    expect(change([], card(5, "2027-01"), 25)).toBe("2026-12");
-    expect(change([], card(15), 5)).toBe("2027-01");
-    // overdue
-    expect(change([], card(5), 6)).toBe("2026-12");
-    // the amount is known already
-    expect(change([bill("2026-12", false, 5)], card(15), 5)).toBe("2026-12");
+  it("lists earlier ones that were used, the newest first", () => {
+    expect(
+      earlierCycles(
+        [
+          cycle("2026-10", { salary: 1 }),
+          december,
+          cycle("2026-11"),
+          cycle("2027-01", { debt: 0 }),
+        ],
+        days,
+        "2027-01",
+      ).map((c) => c.month),
+    ).toEqual(["2026-12", "2026-10"]);
+  });
+});
+
+describe("reminders", () => {
+  it("follow the cycle: payday, statement, payment", () => {
+    const at = (today: string, more: Partial<Cycle> = {}) =>
+      whats([settings(), { ...december, ...more }], today);
+    expect(whats([settings()], "2026-12-10")).toEqual(["open 2026-12"]);
+    expect(at("2026-12-10")).toEqual([]);
+    expect(at("2026-12-22")).toEqual(["statement 2026-12"]);
+    expect(at("2026-12-22", { statement: 5 })).toEqual(["pay 2026-12"]);
+    expect(at("2026-12-23", { statement: 5, paid: "2026-12-23" })).toEqual([]);
+    expect(at("2026-12-23", { statement: 0 })).toEqual([]);
+  });
+
+  it("do not forget an unpaid card after the next payday", () => {
+    expect(
+      whats([settings(), { ...december, statement: 5 }], "2027-01-10"),
+    ).toEqual(["pay 2026-12", "open 2027-01"]);
+  });
+
+  it("stay quiet without dates, and about months before the start", () => {
+    expect(whats([december], "2026-12-22")).toEqual([]);
+    expect(whats([settings(), december], "2026-12-12")).toEqual([]);
+  });
+
+  it("put the dates of a year into the calendar, without what is paid", () => {
+    const titles = (more: Partial<Cycle>) =>
+      keyDates([settings(), { ...december, ...more }], "2026-12-23")
+        .filter((d) => d.date < "2027-01-10")
+        .map((d) => d.date + " " + d.title);
+    expect(titles({})).toEqual([
+      "2026-12-10 Nhận lương",
+      "2026-12-22 Sao kê thẻ tín dụng",
+      "2027-01-06 Trả thẻ tín dụng",
+    ]);
+    expect(titles({ statement: 3_200_000 })[2]).toContain("3.200.000");
+    expect(titles({ statement: 5, paid: "2026-12-23" })).toHaveLength(2);
+    expect(keyDates([], "2026-12-23")).toEqual([]);
   });
 });
 

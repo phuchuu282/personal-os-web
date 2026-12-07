@@ -1,23 +1,23 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { Check, CreditCard, Pencil, Plus, Trash2, Wallet } from "lucide-react";
-import { fmt } from "../lib/data";
+import { Check, ChevronLeft, ChevronRight, ChevronsUpDown } from "lucide-react";
 import {
-  type Card,
-  changeCard,
-  daysUntil,
+  addMonths,
+  currentMonth,
+  type Cycle,
+  cycleOf,
+  type CycleView,
+  type Days,
+  daysOf,
   dong,
-  type Due,
-  firstMonth,
-  lastPaid,
+  dueIn,
+  earlierCycles,
   type Money,
-  openDues,
-  type Period,
-  periods,
-  type PeriodView,
   readAmount,
-  reminders,
-  salaryOf,
+  type Settings,
+  settingsOf,
+  shortDate,
 } from "../lib/money";
+import { day } from "../lib/data";
 import type { Change } from "../lib/workspace";
 import { Button } from "./ui/button";
 
@@ -26,41 +26,29 @@ interface Props {
   today: string;
   commit: (change: Change) => void;
 }
+type Save = (record: Cycle) => void;
 
 const grouped = (n: number | null) =>
     n === null ? "" : n.toLocaleString("vi-VN"),
-  short = (date: string) => +date.slice(8) + "/" + +date.slice(5, 7),
-  range = (p: Period) =>
-    `${short(p.start)} – ${short(p.end)}/${p.end.slice(0, 4)}`,
-  monthName = (month: string) =>
-    "tháng " + +month.slice(5) + "/" + month.slice(0, 4);
+  orDash = (n: number | null) => (n === null ? "–" : dong(n)),
+  monthName = (month: string, today: string) =>
+    +month.slice(5) +
+    (month.slice(0, 4) === today.slice(0, 4) ? "" : "/" + month.slice(0, 4));
 
-function when(date: string, today: string) {
-  const n = daysUntil(date, today);
-  return n < 0
-    ? `quá hạn ${-n} ngày`
-    : n === 0
-      ? "hạn hôm nay"
-      : `còn ${n} ngày`;
-}
-
-/** Saves while typing. An emptied field stays empty until it is left. */
+/** Saves while typing. */
 function Amount({
   label,
   value,
   save,
-  placeholder = "Nhập số tiền",
 }: {
   label: string;
   value: number | null;
   save: (n: number | null) => void;
-  placeholder?: string;
 }) {
   const input = useRef<HTMLInputElement>(null),
     [typed, type] = useState<string | null>(null),
     // Digits right of the cursor: the dots move, these do not.
-    behind = useRef(0),
-    text = typed ?? grouped(value);
+    behind = useRef(0);
   useLayoutEffect(() => {
     if (typed === null) return;
     let at = typed.length;
@@ -69,14 +57,14 @@ function Amount({
     input.current?.setSelectionRange(at, at);
   }, [typed]);
   return (
-    <label>
+    <label className="amount">
       {label}
       <input
         ref={input}
         inputMode="numeric"
         autoComplete="off"
-        placeholder={placeholder}
-        value={text}
+        placeholder="Nhập số tiền"
+        value={typed ?? grouped(value)}
         onChange={(e) => {
           const { value: raw, selectionStart } = e.target,
             n = readAmount(raw);
@@ -95,22 +83,22 @@ function Amount({
   );
 }
 
-function DaySelect({
-  label,
-  value,
-  change,
-}: {
-  label: string;
-  value: number | null;
-  change: (day: number) => void;
-}) {
-  return (
-    <label>
+/** The three days that everything is counted from. */
+function DaySettings({
+  money,
+  commit,
+  done,
+}: Omit<Props, "today"> & { done?: () => void }) {
+  const settings = settingsOf(money);
+  const choice = (k: "payday" | "statement" | "due", label: string) => (
+    <label className="field">
       {label}
       <select
-        required
-        value={value ?? ""}
-        onChange={(e) => change(+e.target.value)}
+        value={settings[k] ?? ""}
+        onChange={(e) => {
+          const record: Settings = { ...settings, [k]: +e.target.value };
+          commit({ action: "save-money", record });
+        }}
       >
         <option value="" disabled>
           Chọn ngày
@@ -121,345 +109,366 @@ function DaySelect({
           </option>
         ))}
       </select>
+      <ChevronsUpDown />
     </label>
+  );
+  return (
+    <section className="days">
+      <div className="section">
+        <h2>Các ngày trong tháng</h2>
+        {done && <button onClick={done}>Xong</button>}
+      </div>
+      <div className="group">
+        {choice("payday", "Nhận lương")}
+        {choice("statement", "Sao kê thẻ tín dụng")}
+        {choice("due", "Hạn trả thẻ")}
+      </div>
+      {daysOf(money) === "order" ? (
+        <p className="hint red">
+          Hạn trả thẻ phải đến trước ngày lương kế tiếp thì app mới tách được
+          tiền thẻ của từng kỳ. Hãy kiểm tra lại ba ngày này.
+        </p>
+      ) : (
+        <p className="hint">
+          Mỗi kỳ tính từ ngày nhận lương đến hết ngày trước kỳ lương sau.
+        </p>
+      )}
+    </section>
   );
 }
 
-function CardForm({
-  card,
-  save,
-  cancel,
-  remove,
-}: {
-  card?: Card;
-  save: (changes: Pick<Card, "name" | "day">) => void;
-  cancel: () => void;
-  remove?: () => void;
-}) {
-  const [name, rename] = useState(card?.name ?? ""),
-    [day, pick] = useState(card?.day ?? null),
-    [sure, confirm] = useState(false);
+function Steps({ cycle }: { cycle: CycleView }) {
+  const steps: [date: string, label: string, done: boolean][] = [
+      [cycle.start, "Nhận lương", cycle.opened],
+      [cycle.statementDate, "Sao kê thẻ", cycle.record.statement !== null],
+      [cycle.dueDate, "Hạn trả thẻ", cycle.settled],
+      [cycle.next, "Chốt kỳ", cycle.closed],
+    ],
+    now = steps.findIndex(([, , done]) => !done);
   return (
-    <form
-      className="card"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (name.trim() && day) save({ name: name.trim(), day });
-      }}
-    >
-      <label>
-        Tên thẻ
-        <input
-          autoFocus
-          required
-          maxLength={40}
-          placeholder="Ví dụ: Thẻ VIB"
-          value={name}
-          onChange={(e) => rename(e.target.value)}
-        />
-      </label>
-      <DaySelect label="Hạn đóng tiền hằng tháng" value={day} change={pick} />
-      {sure ? (
-        <>
-          <p>Xóa thẻ này cùng các số tiền đã nhập cho thẻ?</p>
-          <div className="wrap">
-            <Button type="button" onClick={remove}>
-              Xóa thẻ
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => confirm(false)}
-            >
-              Giữ lại
-            </Button>
+    <ol className="group steps">
+      {steps.map(([date, label, done], n) => (
+        <li key={label} className={done ? "past" : n === now ? "now" : ""}>
+          <i>{done ? <Check aria-label="Đã xong" /> : n + 1}</i>
+          <b>{shortDate(date)}</b>
+          <small>{label}</small>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function Summary({ cycle }: { cycle: CycleView }) {
+  const { record, card, rest, kept, closed } = cycle,
+    { allowance, salary, statement } = record,
+    known = statement === null ? cycle.start : cycle.statementDate;
+  return (
+    <section className="group pad summary" aria-label="Tổng kết kỳ">
+      <dl className="figures">
+        <div>
+          <dt>Lương nhận</dt>
+          <dd>{orDash(salary)}</dd>
+        </div>
+        <div>
+          <dt>Tổng chi trong kỳ</dt>
+          <dd>{orDash(allowance)}</dd>
+        </div>
+        <div>
+          <dt>Giữ lại ở tài khoản nguồn</dt>
+          <dd className={kept !== null && kept < 0 ? "red" : "green"}>
+            {orDash(kept)}
+          </dd>
+        </div>
+      </dl>
+      {allowance !== null && rest !== null && (
+        <div className="rest">
+          <small>
+            {closed
+              ? "Tiền mặt, chuyển khoản · đã chốt"
+              : "Còn lại ngoài thẻ · tính đến " + shortDate(known)}
+          </small>
+          <strong className={rest < 0 ? "red" : ""}>{dong(rest)}</strong>
+          <div className="parts" aria-hidden="true">
+            {card > 0 && <i className="byCard" style={{ flexGrow: card }} />}
+            {rest > 0 && <i style={{ flexGrow: rest }} />}
           </div>
-        </>
-      ) : (
-        <div className="wrap">
-          <Button disabled={!name.trim() || !day}>
-            {card ? "Lưu" : "Thêm thẻ"}
-          </Button>
-          <Button type="button" variant="outline" onClick={cancel}>
-            Hủy
-          </Button>
-          {remove && (
-            <Button
-              type="button"
-              variant="ghost"
-              className="red"
-              onClick={() => confirm(true)}
-            >
-              <Trash2 />
-              Xóa
-            </Button>
+          <dl className="sum">
+            <div>
+              <dt>Khoản được tiêu</dt>
+              <dd>{dong(allowance)}</dd>
+            </div>
+            <div>
+              <dt className="byCard">
+                {closed ? "Quẹt thẻ trong kỳ" : "Đã quẹt thẻ trong kỳ"}
+              </dt>
+              <dd>− {dong(card)}</dd>
+            </div>
+          </dl>
+          {rest < 0 && (
+            <p className="red">
+              Tiền quẹt thẻ đã vượt khoản được tiêu {dong(-rest)}.
+            </p>
           )}
         </div>
       )}
-    </form>
-  );
-}
-
-function CardTile({
-  due,
-  money,
-  today,
-  commit,
-  edit,
-}: Props & { due: Due; edit: () => void }) {
-  const { card, bill, date } = due,
-    last = lastPaid(money, due),
-    late = date < today;
-  return (
-    <section className="card" aria-label={card.name}>
-      <div className="bar">
-        <h3>{card.name}</h3>
-        <Button
-          size="icon"
-          variant="ghost"
-          aria-label={"Sửa " + card.name}
-          title="Sửa thẻ"
-          onClick={edit}
-        >
-          <Pencil />
-        </Button>
-      </div>
-      <p className={late ? "red" : ""}>
-        Hạn {short(date)}/{date.slice(0, 4)} · {when(date, today)}
-      </p>
-      <Amount
-        key={bill.id}
-        label="Số phải đóng"
-        placeholder="Nhập theo sao kê"
-        value={bill.amount}
-        save={(amount) =>
-          commit({ action: "save-money", record: { ...bill, amount } })
-        }
-      />
-      <Button
-        variant="outline"
-        onClick={() =>
-          commit({ action: "save-money", record: { ...bill, paid: true } })
-        }
-      >
-        <Check />
-        Đã đóng
-      </Button>
-      {last && (
-        <small>
-          Đã đóng {monthName(last.month)}
-          {last.amount !== null && ": " + dong(last.amount)}{" "}
-          <button
-            className="undo"
-            onClick={() =>
-              commit({ action: "save-money", record: { ...last, paid: false } })
-            }
-          >
-            Hoàn tác
-          </button>
-        </small>
-      )}
     </section>
   );
 }
 
-function PeriodRow({
-  period,
-  commit,
-}: {
-  period: PeriodView;
-  commit: Props["commit"];
-}) {
-  const { finished, left, ...record } = period,
-    name = range(period),
-    save = (changes: Partial<Period>) =>
-      commit({ action: "save-money", record: { ...record, ...changes } });
+function Opening({ cycle, save }: { cycle: CycleView; save: Save }) {
+  const { record } = cycle;
   return (
-    <section className="card period" aria-label={"Kỳ " + name}>
-      <div>
-        <strong>{name}</strong>
-        <small>{finished ? "Đã kết thúc" : "Kỳ này"}</small>
-      </div>
+    <section className="group pad opening" aria-label="Đầu kỳ">
+      <h3>Ngày {shortDate(cycle.start)} · Đầu kỳ</h3>
       <Amount
-        label="Lương"
-        value={period.salary}
-        save={(salary) => save({ salary })}
+        label="Lương nhận"
+        value={record.salary}
+        save={(salary) => save({ ...record, salary })}
       />
-      {finished || period.spent !== null ? (
-        <Amount
-          label="Đã tiêu"
-          value={period.spent}
-          save={(spent) => save({ spent })}
-        />
-      ) : (
-        <div>
-          Đã tiêu
-          <p>Ghi khi hết kỳ</p>
-        </div>
-      )}
-      <div>
-        Còn lại
-        <p className={"left " + (left !== null && left < 0 ? "red" : "")}>
-          {left === null ? "–" : dong(left)}
+      <Amount
+        label="Tách ra để tiêu"
+        value={record.allowance}
+        save={(allowance) => save({ ...record, allowance })}
+      />
+      <Amount
+        label={"Dư nợ thẻ sáng " + shortDate(cycle.start)}
+        value={record.debt}
+        save={(debt) => save({ ...record, debt })}
+      />
+      {record.debt ? (
+        <p className="gold">
+          Là tiền quẹt của kỳ trước, không tính vào kỳ này. Để sẵn{" "}
+          {dong(record.debt)} trong tài khoản tiêu: khoản này vào sao kê{" "}
+          {shortDate(cycle.statementDate)}.
         </p>
-      </div>
+      ) : (
+        <p>Xem dư nợ hiện tại trong app ngân hàng. Không nợ thì ghi 0.</p>
+      )}
     </section>
   );
 }
 
-export function Spending({ money, today, commit }: Props) {
-  // The id of the card that is being edited, or "new".
-  const [editing, edit] = useState(""),
-    salary = salaryOf(money),
-    dues = openDues(money),
-    total = dues.reduce((sum, d) => sum + (d.bill.amount ?? 0), 0),
-    unknown = dues.filter((d) => d.bill.amount === null).length,
-    list = periods(money, today);
+function CreditCard({
+  cycle,
+  today,
+  save,
+}: {
+  cycle: CycleView;
+  today: string;
+  save: Save;
+}) {
+  const { record, following, before, after } = cycle,
+    { statement } = record,
+    later = day(1, new Date(cycle.statementDate + "T12:00"));
   return (
-    <div className="spending">
-      <div className="bar">
-        <h1>Chi tiêu</h1>
-      </div>
-      <div className="bar">
-        <h2>
-          <CreditCard />
-          Thẻ tín dụng
-        </h2>
-        {!!dues.length && (
-          <span>
-            Phải đóng <strong>{dong(total)}</strong>
-            {!!unknown && <small>{unknown} thẻ chưa nhập số tiền</small>}
+    <section className="group pad" aria-label="Thẻ tín dụng">
+      <h3>
+        Thẻ tín dụng
+        {record.paid && (
+          <span className="paid">
+            <Check />
+            Đã trả {shortDate(record.paid)}
+            <button onClick={() => save({ ...record, paid: null })}>
+              Hoàn tác
+            </button>
           </span>
         )}
-      </div>
-      <div className="cards">
-        {dues.map((due) =>
-          editing === due.card.id ? (
-            <CardForm
-              key={due.card.id}
-              card={due.card}
-              cancel={() => edit("")}
-              save={(changes) => {
-                commit({
-                  action: "save-money",
-                  record: changeCard(money, due.card, changes, today),
-                });
-                edit("");
-              }}
-              remove={() => {
-                commit({ action: "delete-card", id: due.card.id });
-                edit("");
-              }}
-            />
-          ) : (
-            <CardTile
-              key={due.card.id}
-              {...{ due, money, today, commit }}
-              edit={() => edit(due.card.id)}
-            />
-          ),
-        )}
-        {editing === "new" && (
-          <CardForm
-            cancel={() => edit("")}
-            save={(changes) => {
-              commit({
-                action: "save-money",
-                record: {
-                  id: crypto.randomUUID(),
-                  kind: "card",
-                  ...changes,
-                  from: firstMonth(changes.day, today),
-                },
-              });
-              edit("");
-            }}
-          />
-        )}
-      </div>
-      {editing !== "new" && (
-        <button className="add" onClick={() => edit("new")}>
-          <Plus />
-          Thêm thẻ
-        </button>
-      )}
-
-      <div className="bar">
-        <h2>
-          <Wallet />
-          Lương
-        </h2>
-      </div>
-      <section className="card salary">
-        <DaySelect
-          label="Ngày nhận lương"
-          value={salary.day}
-          change={(day) =>
-            commit({ action: "save-money", record: { ...salary, day } })
-          }
-        />
+      </h3>
+      {cycle.statementDate <= today || statement !== null ? (
         <Amount
-          label="Lương mỗi tháng"
-          value={salary.amount}
-          save={(amount) =>
-            commit({ action: "save-money", record: { ...salary, amount } })
-          }
+          label={"Dư nợ trên sao kê " + shortDate(cycle.statementDate)}
+          value={statement}
+          save={(n) => save({ ...record, statement: n })}
         />
-      </section>
+      ) : (
+        <p>
+          Đến {shortDate(cycle.statementDate)} có sao kê thì ghi dư nợ vào đây.
+        </p>
+      )}
+      {cycle.odd && (
+        <p className="red">
+          Sao kê nhỏ hơn dư nợ đầu kỳ. Hãy kiểm tra lại hai số này.
+        </p>
+      )}
+      {!!statement && !record.paid && (
+        <>
+          <p className={cycle.dueDate < today ? "red" : "gold"}>
+            Trả chậm nhất {shortDate(cycle.dueDate)} ·{" "}
+            {dueIn(cycle.dueDate, today)}
+          </p>
+          <Button onClick={() => save({ ...record, paid: today })}>
+            <Check />
+            Đã trả thẻ
+          </Button>
+        </>
+      )}
+      {cycle.next <= today && (
+        <Amount
+          label={"Dư nợ thẻ sáng " + shortDate(cycle.next)}
+          value={following.debt}
+          save={(debt) => save({ ...following, debt })}
+        />
+      )}
+      {statement !== null && (
+        <dl className="sum card">
+          <div>
+            <dt>
+              Quẹt từ {shortDate(cycle.start)} đến{" "}
+              {shortDate(cycle.statementDate)}
+              <small>
+                {record.debt === null
+                  ? "Cần dư nợ đầu kỳ"
+                  : `${grouped(statement)} − ${grouped(record.debt)} đầu kỳ`}
+              </small>
+            </dt>
+            <dd>{orDash(before)}</dd>
+          </div>
+          <div>
+            <dt>
+              Quẹt từ {shortDate(later)} đến {shortDate(cycle.end)}
+              <small>Dư nợ thẻ sáng {shortDate(cycle.next)}</small>
+            </dt>
+            <dd>
+              {after === null ? (
+                <span className="muted">Chờ {shortDate(cycle.next)}</span>
+              ) : (
+                dong(after)
+              )}
+            </dd>
+          </div>
+          {cycle.closed && (
+            <div className="total">
+              <dt>Thẻ trong kỳ</dt>
+              <dd className="gold">{dong(cycle.card)}</dd>
+            </div>
+          )}
+        </dl>
+      )}
+    </section>
+  );
+}
 
-      <div className="bar">
-        <h2>Tổng kết từng kỳ</h2>
-      </div>
-      <p>
-        {list.length
-          ? "Hết kỳ, nhập tổng số đã tiêu, gồm cả tiền quẹt thẻ. Tháng nào lương khác thì sửa ở kỳ đó."
-          : "Chọn ngày nhận lương để app chia kỳ."}
-      </p>
-      {list.map((p) => (
-        <PeriodRow key={p.id} period={p} commit={commit} />
-      ))}
+function Parts(props: { cycle: CycleView; today: string; save: Save }) {
+  // On a phone this sets their order, which must not change while typing.
+  const [opened] = useState(props.cycle.opened);
+  return (
+    <div className={"cycle " + (opened ? "opened" : "")}>
+      <Steps {...props} />
+      <Summary {...props} />
+      <Opening {...props} />
+      <CreditCard {...props} />
     </div>
   );
 }
 
-/** What needs attention now, for the start page. */
-export function MoneyReminders({
+function CyclePage({
   money,
   today,
-  open,
-}: Omit<Props, "commit"> & { open: () => void }) {
-  const { dues, period } = reminders(money, today);
-  if (!dues.length && !period) return null;
+  commit,
+  days,
+  month,
+  pick,
+}: Props & { days: Days; month: string; pick: (month: string) => void }) {
+  const current = currentMonth(days, today),
+    shown = month && month < current ? month : current,
+    cycle = cycleOf(money, days, shown),
+    earlier = earlierCycles(money, days, current),
+    save: Save = (record) => commit({ action: "save-money", record });
   return (
     <>
-      <div className="bar">
-        <h2>
-          <Wallet />
-          Nhắc chi tiêu
-        </h2>
+      <div className="cycleNav">
+        <button
+          className="round"
+          aria-label="Kỳ trước"
+          onClick={() => pick(addMonths(shown, -1))}
+        >
+          <ChevronLeft />
+        </button>
+        <span>
+          <b>Kỳ tháng {monthName(shown, today)}</b>
+          <small>
+            Từ {shortDate(cycle.start)} đến hết {shortDate(cycle.end)}
+          </small>
+        </span>
+        <button
+          className="round"
+          aria-label="Kỳ sau"
+          disabled={shown === current}
+          onClick={() => pick(addMonths(shown, 1))}
+        >
+          <ChevronRight />
+        </button>
       </div>
-      <div className="priorities">
-        {dues.map(({ card, bill, date }) => (
-          <div className="task" key={card.id}>
-            <CreditCard className={date < today ? "red" : "gold"} />
-            <button className="title" onClick={open}>
-              Đóng {card.name}
-              {bill.amount !== null && " · " + dong(bill.amount)}
-            </button>
-            <small className={date < today ? "red" : ""}>
-              {fmt(date)} · {when(date, today)}
-            </small>
+      <Parts key={shown} {...{ cycle, today, save }} />
+      {earlier.length > 0 && (
+        <>
+          <div className="section">
+            <h2>Các kỳ trước</h2>
           </div>
-        ))}
-        {period && (
-          <div className="task">
-            <Wallet className="purple" />
-            <button className="title" onClick={open}>
-              Ghi tổng đã tiêu kỳ {range(period)}
-            </button>
+          <div className="group">
+            {earlier.map((c) => (
+              <button
+                key={c.month}
+                className="item earlier"
+                onClick={() => {
+                  pick(c.month);
+                  document.querySelector("main")?.scrollTo({ top: 0 });
+                }}
+              >
+                <b>Tháng {monthName(c.month, today)}</b>
+                <span>
+                  <small>Lương</small>
+                  {orDash(c.record.salary)}
+                </span>
+                <span>
+                  <small>Tổng chi</small>
+                  {orDash(c.record.allowance)}
+                </span>
+                <span>
+                  <small>Trong đó quẹt thẻ</small>
+                  {c.closed ? dong(c.card) : "–"}
+                </span>
+                <span className="green">
+                  <small>Giữ lại</small>
+                  {orDash(c.kept)}
+                </span>
+                <ChevronRight />
+              </button>
+            ))}
           </div>
-        )}
-      </div>
+        </>
+      )}
     </>
+  );
+}
+
+export function Spending({
+  month,
+  pick,
+  ...props
+}: Props & {
+  /** "" = the current one */
+  month: string;
+  pick: (month: string) => void;
+}) {
+  const days = daysOf(props.money),
+    ready = days !== null && days !== "order",
+    [changing, change] = useState(!ready);
+  return (
+    <div className="spending">
+      <h1>Chi tiêu</h1>
+      {changing || !ready ? (
+        <DaySettings
+          {...props}
+          done={ready ? () => change(false) : undefined}
+        />
+      ) : null}
+      {ready && <CyclePage {...props} {...{ days, month, pick }} />}
+      {ready && !changing && (
+        <button className="link" onClick={() => change(true)}>
+          Đổi ngày lương, ngày sao kê, hạn trả thẻ
+        </button>
+      )}
+    </div>
   );
 }

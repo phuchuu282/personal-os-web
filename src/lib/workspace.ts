@@ -23,13 +23,13 @@ export interface State {
 export type Change =
   | { action: "save"; item: Item }
   | { action: "delete"; id: string }
+  /** Takes a deletion back, to the place it had. */
+  | { action: "restore"; id: string }
   | { action: "profile"; profile: Pick<Profile, "name" | "light"> }
   /** Adds the items that are missing here, and leaves all others alone. */
   | { action: "import"; items: Item[]; money?: Money[] }
   | { action: "undo-import"; ids: string[] }
   | { action: "save-money"; record: Money }
-  /** Takes the bills of the card along. */
-  | { action: "delete-card"; id: string }
   | Move;
 
 const alive = (i: Stored | StoredMoney) => i.deletedAt === null;
@@ -119,6 +119,12 @@ export function applyChange(data: Data, change: Change): Data {
         ...linked.map((i) => edited(i, { project: "" })),
       ]);
     }
+    case "restore": {
+      const own = stored.get(change.id);
+      return own && !alive(own)
+        ? put([edited(own, { deletedAt: null })])
+        : data;
+    }
     case "move": {
       const live = data.items.filter(alive).sort(byOrder),
         orders = ordersAfterMove(live, change);
@@ -161,18 +167,6 @@ export function applyChange(data: Data, change: Change): Data {
       );
     case "save-money":
       return putMoney(data, [tracked(change.record)]);
-    case "delete-card":
-      return putMoney(
-        data,
-        data.money
-          .filter(
-            (m) =>
-              alive(m) &&
-              (m.id === change.id ||
-                (m.kind === "bill" && m.card === change.id)),
-          )
-          .map(deleted),
-      );
   }
 }
 

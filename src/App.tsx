@@ -1,52 +1,72 @@
 import { vi, fold } from "./lib/vi";
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
-  Sun,
-  Layers,
-  CalendarDays,
-  Notebook,
-  Sparkles,
-  Settings,
-  Search,
-  PanelRight,
-  Menu,
-  Plus,
-  X,
-  ArrowUp,
   ArrowRight,
-  Clock3,
-  Check,
-  Star,
-  ChevronRight,
-  TriangleAlert,
-  ListChecks,
+  ArrowUp,
+  CalendarArrowUp,
   CalendarClock,
+  CalendarDays,
   ChartNoAxesColumn,
-  Orbit,
-  Trash2,
-  Sunrise,
-  SquarePen,
+  Check,
+  ChevronRight,
+  ChevronsUpDown,
+  CircleAlert,
+  CircleCheck,
+  CircleDashed,
+  CircleUserRound,
   CornerDownLeft,
-  PanelLeftClose,
+  Layers,
+  ListChecks,
+  NotebookText,
+  Orbit,
+  Plus,
+  Search,
+  Settings,
+  Sparkles,
+  SquarePen,
+  Star,
+  Sun,
+  Sunrise,
+  Trash2,
   Wallet,
+  X,
 } from "lucide-react";
-import { type Item, blank, day, fmt, colors, stages } from "./lib/data";
-import { Projects, Notes, Calendar } from "./components/views";
-import { MoneyReminders, Spending } from "./components/spending";
+import {
+  blank,
+  colors,
+  day,
+  fmt,
+  type Item,
+  phaseOf,
+  shownProject,
+  stages,
+} from "./lib/data";
+import { Calendar, Notes, Projects } from "./components/views";
+import { Scene } from "./components/scene";
+import { Sheet } from "./components/sheet";
+import { Spending } from "./components/spending";
 import { SyncDialog, SyncLabel } from "./components/sync";
+import { TaskMenu } from "./components/taskMenu";
 import { TaskPanel } from "./components/taskPanel";
+import type { Anchor, TaskActions } from "./components/taskRow";
+import { Today } from "./components/today";
 import { TransferDialog } from "./components/transfer";
-import Landscape from "./components/landscape";
 import { Button } from "./components/ui/button";
 import { changedFields, loadDraft, type Draft, storeDraft } from "./lib/draft";
 import { useLayer, usePage } from "./lib/history";
-import { yearOfDues } from "./lib/money";
-import { useSync, useWorkspace, workspace } from "./store";
-const SPENDING = "Chi tiêu",
+import { PHONE, useMedia, WIDE } from "./lib/media";
+import { keyDates, reminders } from "./lib/money";
+import type { Change } from "./lib/workspace";
+import { useSync, useSyncTrouble, useWorkspace, workspace } from "./store";
+const TODAY = "Hôm nay",
+  PROJECTS = "Dự án",
+  CALENDAR = "Lịch",
+  NOTES = "Ghi chú",
+  SPENDING = "Chi tiêu",
+  pages = [TODAY, PROJECTS, CALENDAR, NOTES, SPENDING],
+  icons = [Sun, Layers, CalendarDays, NotebookText, Wallet],
   ASSISTANT = "Trợ lý AI",
-  pages = ["Hôm nay", "Dự án", "Lịch", "Ghi chú", SPENDING, ASSISTANT],
-  icons = [Sun, Layers, CalendarDays, Notebook, Wallet, Sparkles],
   // Dialogs are known by their titles.
   SETTINGS = "Cài đặt",
   SEARCH = "Tìm kiếm và lệnh",
@@ -56,25 +76,33 @@ const SPENDING = "Chi tiêu",
   TRANSFER = "Sao lưu và chuyển dữ liệu",
   LIMIT =
     "Mỗi ngày có tối đa ba việc ưu tiên. Hãy bỏ chọn một việc khác trước.";
+
+/** A short word about what just happened, with a way back where there is one. */
+interface Toast {
+  text: string;
+  Icon: typeof Sun;
+  undo?: () => void;
+}
 function Icon({
   label,
   click,
+  className,
   children,
 }: {
   label: string;
   click: () => void;
+  className?: string;
   children: React.ReactNode;
 }) {
   return (
-    <Button
-      size="icon"
-      variant="ghost"
+    <button
+      className={className}
       aria-label={label}
       title={label}
       onClick={click}
     >
       {children}
-    </Button>
+    </button>
   );
 }
 export default function App() {
@@ -105,12 +133,23 @@ function Workspace() {
     money = useWorkspace((s) => s.money),
     name = useWorkspace((s) => s.name),
     savedLight = useWorkspace((s) => s.light),
-    connected = useSync((s) => s.repo !== null);
+    connected = useSync((s) => s.repo !== null),
+    trouble = useSyncTrouble(),
+    phone = useMedia(PHONE),
+    wide = useMedia(WIDE);
   const [page, nav] = usePage(pages),
-    [panel, show] = useState(innerWidth >= 1150),
+    [panel, show] = useState(false),
     // The task whose details take the place of the assistant.
     [taskId, select] = useState(""),
-    [menu, toggle] = useState(false),
+    [menu, popup] = useState<{ id: string; at: Anchor } | null>(null),
+    [toast, say] = useState<Toast | null>(null),
+    // What the pages show; "" is the usual.
+    [projectId, pickProject] = useState(""),
+    [noteId, pickNote] = useState(""),
+    [folder, pickFolder] = useState(""),
+    [month, pickMonth] = useState(""),
+    // Which view is no longer at its top.
+    [down, scroll] = useState(""),
     // Something was being written when the app closed: go on there.
     [restored] = useState(loadDraft),
     [modal, open] = useState(restored ? "edit" : ""),
@@ -128,10 +167,18 @@ function Workspace() {
     [chat, talk] = useState<string[]>([]),
     [error, warn] = useState(""),
     [now, tick] = useState(() => new Date()),
-    bottom = useRef<HTMLDivElement>(null);
+    main = useRef<HTMLElement>(null),
+    talking = useRef<HTMLDivElement>(null);
   const task = items.find((i) => i.id === taskId && i.kind === "task"),
-    /** Below this width the panel covers the page. */
-    covered = () => innerWidth < 1150 && (panel || !!task);
+    menuTask = menu && items.find((i) => i.id === menu.id),
+    /** Without enough room the panel covers the page. */
+    covered = !wide && (panel || !!task),
+    reading = phone && page === NOTES && items.some((i) => i.id === noteId),
+    view = page + (reading ? noteId : ""),
+    scrolled = down === view;
+  // A dialog keeps its content while it slides away.
+  const [dialog, keep] = useState(modal);
+  if (modal && modal !== dialog) keep(modal);
   const light = modal === SETTINGS ? profile.light : savedLight,
     writing = ["edit", DELETE, UNSAVED].includes(modal),
     changes = changedFields(draft, original),
@@ -149,28 +196,37 @@ function Workspace() {
   useEffect(() => {
     storeDraft(unsaved ? { item: draft, original } : null);
   }, [unsaved, draft, original]);
+  const phase = phaseOf(now),
+    sky = page === TODAY && !scrolled;
   useEffect(() => {
     document.documentElement.classList.toggle("light", light);
+    // Around the page, for example behind the clock of a phone.
+    const color = getComputedStyle(main.current!).getPropertyValue(
+      sky ? "--sky1" : "--bg",
+    );
     document
       .querySelector("meta[name=theme-color]")
-      ?.setAttribute("content", light ? "#f3f4f8" : "#17181d");
+      ?.setAttribute("content", color);
     // public/theme.js uses it before the app starts.
     localStorage.setItem("personal-os:theme", light ? "light" : "dark");
-  }, [light]);
+  }, [light, sky, phase]);
   useEffect(() => {
-    bottom.current?.scrollIntoView({ block: "nearest" });
+    if (!toast) return;
+    const timer = setTimeout(() => say(null), toast.undo ? 6000 : 4500);
+    return () => clearTimeout(timer);
+  }, [toast]);
+  useEffect(() => {
+    if (chat.length) talking.current?.scrollTo({ top: 99999 });
   }, [chat]);
   const go = (p: string) => {
+      if (p === page) main.current?.scrollTo({ top: 0, behavior: "smooth" });
       nav(p);
-      toggle(false);
       open("");
       select("");
-      if (innerWidth < 1150) show(false);
-    },
-    closeTask = () => {
-      warn("");
-      select("");
-      if (innerWidth < 1150) show(false);
+      popup(null);
+      pickNote("");
+      pickMonth("");
+      if (!wide) show(false);
     },
     assist = (visible: boolean) => {
       select("");
@@ -194,10 +250,16 @@ function Workspace() {
       query("");
       open(SEARCH);
     },
-    commit = (change: Parameters<typeof workspace.commit>[0]) => {
+    /** Returns whether it is saved. */
+    commit = (change: Change) => {
       const problem = workspace.commit(change);
-      warn(problem ?? "");
-      if (!problem) open("");
+      if (problem && modal) warn(problem);
+      else if (problem) say({ text: problem, Icon: CircleAlert });
+      else {
+        warn("");
+        open("");
+      }
+      return !problem;
     },
     save = (i: Item) =>
       commit({
@@ -208,58 +270,29 @@ function Workspace() {
     close = () => {
       warn("");
       const next =
-        modal === DELETE && draft.id === taskId
-          ? ""
-          : modal === DELETE || modal === UNSAVED
-            ? "edit"
-            : modal === "edit" && unsaved
-              ? UNSAVED
-              : "";
+        modal === DELETE || modal === UNSAVED
+          ? "edit"
+          : modal === "edit" && unsaved
+            ? UNSAVED
+            : "";
       open(next);
       return !next;
     },
+    /** Closes what lies on top; returns whether that was all. */
     closeTop = () => {
-      // The panel may still be open below the dialog.
-      if (modal) return close() && !covered();
-      toggle(false);
-      assist(false);
+      if (modal) return close() && !menuTask && !covered && !reading;
+      if (menuTask) {
+        popup(null);
+        return !covered && !reading;
+      }
+      if (covered) {
+        assist(false);
+        return !reading;
+      }
+      pickNote("");
       return true;
     };
-  useLayer(!!modal || menu || covered(), closeTop);
-  useEffect(() => {
-    function keydown(e: KeyboardEvent) {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        if (!unsaved) palette();
-        else if (modal === "edit") close();
-        return;
-      }
-      if (e.key === "Escape") {
-        if (!modal) {
-          toggle(false);
-          if (task) closeTask();
-          else show(false);
-        }
-        return;
-      }
-      if (
-        modal ||
-        e.ctrlKey ||
-        e.metaKey ||
-        e.altKey ||
-        /INPUT|TEXTAREA|SELECT/.test((e.target as HTMLElement).tagName)
-      )
-        return;
-      if (e.key === "n") {
-        e.preventDefault();
-        edit(blank("task"));
-      }
-      if (e.key === "a") assist(!!task || !panel);
-      if (/^[1-6]$/.test(e.key)) go(pages[+e.key - 1]);
-    }
-    window.addEventListener("keydown", keydown);
-    return () => window.removeEventListener("keydown", keydown);
-  });
+  useLayer(!!modal || !!menuTask || covered || reading, closeTop);
   const today = day(0, now),
     projects = items.filter((i) => i.kind === "project"),
     archived = new Set(
@@ -275,10 +308,11 @@ function Workspace() {
       .filter((i) => i.kind === "event" && i.date >= today)
       .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time)),
     schedule = events.filter((i) => i.date === today),
-    color = (i: Item) =>
-      colors[projects.findIndex((p) => p.id === i.project) % 4] || "#9293aa",
+    colorOf = (id: string) =>
+      colors[projects.findIndex((p) => p.id === id) % colors.length] ??
+      "#8e8e98",
+    color = (i: Item) => colorOf(i.project),
     project = (i: Item) => projects.find((p) => p.id === i.project)?.title,
-    full = page === ASSISTANT,
     brief =
       "Hôm nay bạn còn " +
       left.length +
@@ -344,22 +378,21 @@ function Workspace() {
     assist(true);
   }
   const assistant = (
-    <section className={"assistant " + (full ? "full" : "")}>
-      <header>
-        <Sparkles className="purple" />
-        <strong>Trợ lý AI</strong>
-        <span className="badge">Bản thử</span>
-        <span className="grow" />
-        <Icon label="Xóa hội thoại" click={() => talk([])}>
+    <Sheet
+      title={ASSISTANT}
+      className="assistant"
+      close={() => show(false)}
+      action={
+        <Icon
+          label="Xóa hội thoại"
+          className="round glass"
+          click={() => talk([])}
+        >
           <SquarePen />
         </Icon>
-        {!full && (
-          <Icon label="Đóng trợ lý" click={() => show(false)}>
-            <X />
-          </Icon>
-        )}
-      </header>
-      <div className="conversation">
+      }
+    >
+      <div className="conversation" ref={talking}>
         <div className="orb">
           <Sparkles />
         </div>
@@ -380,7 +413,6 @@ function Workspace() {
             {s}
           </div>
         ))}
-        <div ref={bottom} />
       </div>
       <form
         className="composer"
@@ -406,195 +438,14 @@ function Workspace() {
           }}
         />
         <div className="flex items-center gap-2">
-          <Layers /> Trên máy này
+          Phản hồi theo mẫu, chưa kết nối AI
           <span className="grow" />
           <Button size="icon" aria-label="Gửi" disabled={!prompt.trim()}>
             <ArrowUp />
           </Button>
         </div>
       </form>
-      <small className="disclaimer">
-        Phản hồi theo mẫu · Chưa kết nối OpenAI
-      </small>
-    </section>
-  );
-  const row = (i: Item, rank = 0) => (
-    <div key={i.id} className={"task " + (rank ? "rank" : "")}>
-      {rank ? (
-        <b>0{rank}</b>
-      ) : (
-        <button
-          className={"check " + (i.status === "Done" ? "done" : "")}
-          aria-label={"Đổi trạng thái " + i.title}
-          onClick={() =>
-            save({ ...i, status: i.status === "Done" ? "Todo" : "Done" })
-          }
-        >
-          {i.status === "Done" && <Check />}
-        </button>
-      )}
-      <button
-        className={"title " + (i.status === "Done" ? "strike" : "")}
-        onClick={() => edit(i)}
-      >
-        {i.title}
-      </button>
-      {i.date && i.date < today && <small className="red">{fmt(i.date)}</small>}
-      <span className="tag">
-        <i style={{ background: color(i) }} />
-        {project(i) || "Chưa phân loại"}
-      </span>
-      {rank ? (
-        <ChevronRight />
-      ) : (
-        <ChartNoAxesColumn
-          aria-label={vi(i.priority)}
-          style={{
-            color:
-              i.priority === "High"
-                ? "#d96c75"
-                : i.priority === "Medium"
-                  ? "#dfaa69"
-                  : "#9698a4",
-          }}
-        />
-      )}
-    </div>
-  );
-  const overview = (
-    <>
-      <div className="eyebrow">
-        {now.toLocaleDateString("vi-VN", {
-          weekday: "long",
-          month: "long",
-          day: "numeric",
-        })}
-      </div>
-      <div className="bar greeting">
-        <h1>
-          {now.getHours() < 12
-            ? "Chào buổi sáng"
-            : now.getHours() < 18
-              ? "Chào buổi chiều"
-              : "Chào buổi tối"}
-          , {name.trim() || "bạn"}
-        </h1>
-        <Button onClick={() => edit(blank("task"))}>
-          <Plus />
-          Thêm việc
-        </Button>
-      </div>
-      {!items.length && (
-        <section className="card start">
-          <h2>Bắt đầu</h2>
-          <p>
-            Chuyển dữ liệu từ app cũ sang, rồi kết nối để máy tính và điện thoại
-            dùng chung. Hoặc thêm ngay việc đầu tiên.
-          </p>
-          <div className="wrap">
-            <Button variant="outline" onClick={() => open(TRANSFER)}>
-              Chuyển dữ liệu cũ
-            </Button>
-            {!connected && (
-              <Button variant="outline" onClick={() => open(SYNC)}>
-                Kết nối GitHub
-              </Button>
-            )}
-          </div>
-        </section>
-      )}
-      <section className="brief">
-        <Landscape />
-        <h3>
-          <Sparkles />
-          Tổng quan hôm nay <span className="badge">Bản thử</span>
-        </h3>
-        <p>{brief}</p>
-        <button onClick={() => ask("Lên kế hoạch hôm nay")}>
-          Xem kế hoạch trong ngày <ArrowRight />
-        </button>
-      </section>
-      <MoneyReminders money={money} today={today} open={() => go(SPENDING)} />
-      <div className="bar">
-        <h2>
-          <Star className="gold" />
-          Việc ưu tiên
-        </h2>
-        <small>
-          Đã xong {focus.filter((i) => i.status === "Done").length}/
-          {focus.length}
-        </small>
-      </div>
-      <div className="priorities">
-        {focus.map((i, j) => row(i, j + 1))}
-        {focus.length < 3 && (
-          <button
-            className="chip"
-            onClick={() => edit({ ...blank("task"), focus: true })}
-          >
-            <Plus />
-            Thêm việc ưu tiên
-          </button>
-        )}
-      </div>
-      <div className="split">
-        <section>
-          <div className="bar">
-            <h2>
-              <ListChecks />
-              Công việc hôm nay <em>{left.length}</em>
-            </h2>
-            <Icon label="Thêm công việc" click={() => edit(blank("task"))}>
-              <Plus />
-            </Icon>
-          </div>
-          {due.map((i) => row(i))}
-          <button className="add" onClick={() => edit(blank("task"))}>
-            <Plus />
-            Thêm công việc
-          </button>
-          {!!late.length && (
-            <>
-              <h3 className="red overdue">
-                <TriangleAlert />
-                Quá hạn · {late.length}
-              </h3>
-              {late.map((i) => row(i))}
-            </>
-          )}
-        </section>
-        <section>
-          <div className="bar">
-            <h2>
-              <Clock3 />
-              Lịch trình
-            </h2>
-            <Icon label="Mở lịch" click={() => go("Lịch")}>
-              <ArrowRight />
-            </Icon>
-          </div>
-          {(schedule.length ? schedule : events.slice(0, 4)).map((i) => (
-            <button
-              key={i.id}
-              className="event"
-              style={{ borderColor: color(i) }}
-              onClick={() => edit(i)}
-            >
-              {i.title}
-              <small>
-                {i.date !== today && fmt(i.date) + " · "}
-                {i.time} – {i.end}
-              </small>
-            </button>
-          ))}
-          {!events.length && <p>Chưa có sự kiện sắp tới.</p>}
-          <button className="add" onClick={() => edit(blank("event"))}>
-            <Plus />
-            Thêm sự kiện
-          </button>
-        </section>
-      </div>
-    </>
+    </Sheet>
   );
   const kind = draft.kind;
   const field = (
@@ -603,25 +454,27 @@ function Workspace() {
     options?: string[],
     input = "text",
   ) => (
-    <label>
+    <label className="field">
       {label}
       {options ? (
-        <select
-          value={String(draft[k])}
-          onChange={(e) => write({ ...draft, [k]: e.target.value })}
-        >
-          {options.map((v) => (
-            <option key={v} value={v}>
-              {k === "project"
-                ? projects.find((p) => p.id === v)?.title || "Không thuộc dự án"
-                : vi(v)}
-            </option>
-          ))}
-        </select>
+        <>
+          <select
+            value={String(draft[k])}
+            onChange={(e) => write({ ...draft, [k]: e.target.value })}
+          >
+            {options.map((v) => (
+              <option key={v} value={v}>
+                {k === "project"
+                  ? (projects.find((p) => p.id === v)?.title ?? "Không có")
+                  : vi(v)}
+              </option>
+            ))}
+          </select>
+          <ChevronsUpDown />
+        </>
       ) : (
         <input
           required={k !== "date" || kind === "event"}
-          autoFocus={k === "title" && !draft.id}
           type={input}
           value={String(draft[k])}
           onChange={(e) => write({ ...draft, [k]: e.target.value })}
@@ -638,15 +491,80 @@ function Workspace() {
       tasks.filter((i) => i.focus && i.date === task.date && i.id !== task.id)
         .length >= 3,
     limit = kind === "task" && crowded(draft),
-    updateTask = (changes: Partial<Item>) => {
-      // Start from what is saved, not from what is on screen.
-      const own = workspace.getState().items.find((i) => i.id === taskId);
+    /** Changes a saved task, starting from what is saved and not from what is on screen. */
+    update = (
+      id: string,
+      changes: Partial<Item>,
+      done?: Omit<Toast, "undo">,
+    ) => {
+      const own = workspace.getState().items.find((i) => i.id === id);
       if (!own) return;
       const item = { ...own, ...changes };
       if (("focus" in changes || "date" in changes) && crowded(item))
-        return warn(LIMIT);
-      save(item);
+        return say({ text: LIMIT, Icon: CircleAlert });
+      const before = Object.fromEntries(
+        Object.keys(changes).map((k) => [k, own[k as keyof Item]]),
+      );
+      if (commit({ action: "save", item }) && done)
+        say({ ...done, undo: () => update(id, before) });
     },
+    act: TaskActions = {
+      open: edit,
+      toggle: (i) =>
+        i.status === "Done"
+          ? update(
+              i.id,
+              { status: "Todo" },
+              { text: `Chưa xong “${i.title}”`, Icon: CircleDashed },
+            )
+          : update(
+              i.id,
+              { status: "Done" },
+              { text: `Đã xong “${i.title}”`, Icon: CircleCheck },
+            ),
+      tomorrow: (i) => {
+        const date = day(1, now);
+        update(
+          i.id,
+          // Where tomorrow has no room for another star, it goes without.
+          crowded({ ...i, date }) ? { date, focus: false } : { date },
+          { text: `Đã dời “${i.title}” sang mai`, Icon: CalendarArrowUp },
+        );
+      },
+      remove: (i) => {
+        if (!commit({ action: "delete", id: i.id })) return;
+        if (i.id === taskId) select("");
+        say({
+          text: `Đã xóa “${i.title}”`,
+          Icon: Trash2,
+          undo: () => commit({ action: "restore", id: i.id }),
+        });
+      },
+      menu: (i, at) => popup({ id: i.id, at }),
+    },
+    star = (i: Item) =>
+      i.focus && i.date === today
+        ? update(
+            i.id,
+            { focus: false },
+            { text: `Bỏ ưu tiên “${i.title}”`, Icon: Star },
+          )
+        : update(
+            i.id,
+            { focus: true, date: today },
+            { text: `Ưu tiên “${i.title}” hôm nay`, Icon: Star },
+          ),
+    /** What + adds depends on the page. */
+    added =
+      page === CALENDAR ? "event" : page === NOTES ? "note" : ("task" as const),
+    add = () =>
+      edit({
+        ...blank(added),
+        ...(page === NOTES && folder && { folder }),
+        ...(page === PROJECTS && {
+          project: shownProject(items, projectId)?.id ?? "",
+        }),
+      }),
     saveDraft = () => {
       if (invalid || limit) return open("edit");
       const item = { ...draft, title: draft.title.trim() };
@@ -660,8 +578,17 @@ function Workspace() {
           : item,
       );
     };
+  const find = (i: Item) => {
+    if (i.kind === "task" || i.kind === "event") return edit(i);
+    go(i.kind === "project" ? PROJECTS : NOTES);
+    if (i.kind === "project") return pickProject(i.id);
+    pickFolder("");
+    // Not before the search is closed: on a phone the note has its own step back.
+    setTimeout(() => pickNote(i.id));
+  };
   const commands = [
     ...pages.map((s) => ({ label: s, run: () => go(s) })),
+    { label: ASSISTANT, run: () => (open(""), assist(true)) },
     { label: SETTINGS, run: settings },
     ...[SYNC, TRANSFER].map((s) => ({ label: s, run: () => open(s) })),
     ...(["task", "project", "event", "note"] as const).map((k) => ({
@@ -672,164 +599,255 @@ function Workspace() {
       label: i.title + " · " + vi(i.kind),
       search:
         i.body + " " + i.folder + " " + (project(i) || "") + " " + vi(i.status),
-      run: () => edit(i),
+      run: () => find(i),
     })),
   ].filter((x) =>
     fold(x.label + " " + ("search" in x ? x.search : "")).includes(fold(q)),
   );
+  useEffect(() => {
+    function keydown(e: KeyboardEvent) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        if (!unsaved) palette();
+        else if (modal === "edit") close();
+        return;
+      }
+      if (e.key === "Escape") {
+        if (modal) return;
+        if (menuTask) popup(null);
+        else assist(false);
+        return;
+      }
+      if (
+        modal ||
+        menuTask ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey ||
+        /INPUT|TEXTAREA|SELECT/.test((e.target as HTMLElement).tagName)
+      )
+        return;
+      if (e.key === "n") {
+        e.preventDefault();
+        add();
+      }
+      if (e.key === "a") assist(!!task || !panel);
+      if (/^[1-5]$/.test(e.key)) go(pages[+e.key - 1]);
+    }
+    window.addEventListener("keydown", keydown);
+    return () => window.removeEventListener("keydown", keydown);
+  });
+  const addLabel = "Thêm " + vi(added);
   return (
-    <div className={"shell " + (light ? "light" : "")}>
-      <aside className={menu ? "visible" : ""}>
-        <div className="brand">
-          <Orbit />
-          Personal OS
-          <span className="mobile">
-            <Icon label="Đóng menu" click={() => toggle(false)}>
-              <PanelLeftClose />
-            </Icon>
-          </span>
-        </div>
-        <button className="finder" onClick={palette}>
-          <Search />
-          Tìm kiếm<kbd>Ctrl K</kbd>
-        </button>
-        <nav>
-          {pages.map((s, j) => {
-            const I = icons[j];
-            return (
-              <button
-                key={s}
-                className={s === page ? "active" : ""}
-                onClick={() => go(s)}
-              >
-                <I />
-                {s}
-                {!j && <em>{left.length}</em>}
-              </button>
-            );
-          })}
-        </nav>
-        <div className="grow" />
-        <button
-          className="settings"
-          onClick={() => {
-            toggle(false);
-            settings();
-          }}
+    <div className="shell">
+      <div
+        className={
+          "workspace " +
+          (covered ? "pushed " : "") +
+          (wide && (task || panel) ? "docked" : "")
+        }
+      >
+        <main
+          key={page}
+          ref={main}
+          className={phase}
+          onScroll={(e) => scroll(e.currentTarget.scrollTop > 56 ? view : "")}
         >
-          <Settings />
-          Cài đặt
-        </button>
-        <div className="profile">
-          <b>{name.trim()[0]?.toUpperCase() || "P"}</b>
-          <div>
-            {name || "Cá nhân"}
-            <small>
-              <SyncLabel />
-            </small>
+          {page === TODAY && <Scene />}
+          <div className="content">
+            {page === TODAY ? (
+              <Today
+                tasks={due}
+                reminders={reminders(money, today)}
+                plan={() => ask(prompts[0])}
+                start={
+                  items.length
+                    ? null
+                    : {
+                        transfer: () => open(TRANSFER),
+                        connect: connected ? null : () => open(SYNC),
+                      }
+                }
+                selected={task?.id}
+                add={(k) => edit(blank(k))}
+                openEvent={edit}
+                openMoney={(m) => {
+                  go(SPENDING);
+                  pickMonth(m);
+                }}
+                {...{ now, today, name, late, events, project, color, act }}
+              />
+            ) : page === PROJECTS ? (
+              <Projects
+                id={projectId}
+                pick={pickProject}
+                move={commit}
+                color={colorOf}
+                selected={task?.id}
+                {...{ items, today, edit, act }}
+              />
+            ) : page === NOTES ? (
+              <Notes
+                key={String(phone)}
+                id={noteId}
+                pick={pickNote}
+                alone={phone}
+                {...{ items, folder, pickFolder, edit }}
+              />
+            ) : page === SPENDING ? (
+              <Spending pick={pickMonth} {...{ money, today, commit, month }} />
+            ) : (
+              <Calendar
+                items={items.filter(
+                  (i) => i.kind !== "task" || !archived.has(i.project),
+                )}
+                color={colorOf}
+                dates={keyDates(money, today)}
+                openDate={() => go(SPENDING)}
+                {...{ today, edit, save }}
+              />
+            )}
           </div>
+        </main>
+        <header className={"top " + (scrolled ? "scrolled" : "")}>
+          {trouble && (
+            <button className="glass pill" onClick={() => open(SYNC)}>
+              <SyncLabel />
+            </button>
+          )}
+          <strong aria-hidden="true">{page}</strong>
+          <div className="glass tools">
+            <Icon label={SEARCH} click={palette}>
+              <Search />
+            </Icon>
+            <Icon label={addLabel} className="roomy" click={add}>
+              <Plus />
+            </Icon>
+            <Icon
+              label={ASSISTANT}
+              className="handy"
+              click={() => assist(true)}
+            >
+              <Sparkles />
+            </Icon>
+            <Icon label={SETTINGS} className="handy" click={settings}>
+              <CircleUserRound />
+            </Icon>
+          </div>
+        </header>
+        <aside className="glass">
+          <div className="brand">
+            <Orbit />
+            Personal OS
+          </div>
+          <nav>
+            {pages.map((s, j) => {
+              const I = icons[j];
+              return (
+                <button
+                  key={s}
+                  aria-current={s === page ? "page" : undefined}
+                  onClick={() => go(s)}
+                >
+                  <I />
+                  {s}
+                  {!j && left.length > 0 && <em>{left.length}</em>}
+                </button>
+              );
+            })}
+          </nav>
+          <span className="grow" />
+          <nav className="quiet">
+            <button
+              className={panel && !task ? "on" : ""}
+              onClick={() => assist(!!task || !panel)}
+            >
+              <Sparkles />
+              {ASSISTANT}
+            </button>
+            <button onClick={settings}>
+              <Settings />
+              {SETTINGS}
+            </button>
+            <button
+              className={trouble ? "state trouble" : "state"}
+              onClick={() => open(SYNC)}
+            >
+              <i />
+              <SyncLabel />
+            </button>
+          </nav>
+        </aside>
+        <div className="dock">
+          <nav className="glass">
+            {pages.map((s, j) => {
+              const I = icons[j];
+              return (
+                <button
+                  key={s}
+                  aria-current={s === page ? "page" : undefined}
+                  onClick={() => go(s)}
+                >
+                  <I />
+                  {s}
+                </button>
+              );
+            })}
+          </nav>
+          <button className="plus" aria-label={addLabel} onClick={add}>
+            <Plus />
+          </button>
         </div>
-      </aside>
-      {menu && (
-        <button
-          className="shade mobile"
-          aria-label="Ẩn menu"
-          onClick={() => toggle(false)}
+      </div>
+      {task ? (
+        <TaskPanel
+          key={task.id}
+          task={task}
+          projects={projects}
+          update={(changes) => update(task.id, changes)}
+          toggle={() => {
+            act.toggle(task);
+            if (!wide && task.status !== "Done") assist(false);
+          }}
+          remove={() => act.remove(task)}
+          close={() => assist(false)}
+        />
+      ) : (
+        panel && assistant
+      )}
+      {menu && menuTask && (
+        <TaskMenu
+          task={menuTask}
+          at={menu.at}
+          stage={(i, status) =>
+            update(
+              i.id,
+              { status },
+              {
+                text: `“${i.title}”: ${vi(status).toLowerCase()}`,
+                Icon: CircleDashed,
+              },
+            )
+          }
+          close={() => popup(null)}
+          {...{ today, act, star }}
         />
       )}
-      <div className="workspace">
-        <header>
-          <span className="mobile">
-            <Icon
-              label="Mở menu"
-              click={() => {
-                show(false);
-                toggle(true);
+      {toast && (
+        <div className="toast glass" role="status">
+          <toast.Icon />
+          <span>{toast.text}</span>
+          {toast.undo && (
+            <button
+              onClick={() => {
+                say(null);
+                toast.undo!();
               }}
             >
-              <Menu />
-            </Icon>
-          </span>
-          <strong>{page}</strong>
-          <button
-            className="badge"
-            title="Xem tình trạng đồng bộ"
-            onClick={() => open(SYNC)}
-          >
-            <SyncLabel />
-          </button>
-          <span className="grow" />
-          <Icon label="Tìm kiếm và lệnh" click={palette}>
-            <Search />
-          </Icon>
-          {!full && (
-            <Icon
-              label="Bật hoặc tắt trợ lý"
-              click={() => assist(!!task || !panel)}
-            >
-              <PanelRight className={panel && !task ? "purple" : ""} />
-            </Icon>
+              Hoàn tác
+            </button>
           )}
-        </header>
-        {error && !task && <p role="alert">{error}</p>}
-        {full ? (
-          assistant
-        ) : (
-          <main key={page}>
-            <div className="content">
-              {page === "Hôm nay" ? (
-                overview
-              ) : page === "Dự án" ? (
-                <Projects
-                  items={items}
-                  edit={edit}
-                  move={commit}
-                  selected={task?.id}
-                />
-              ) : page === "Ghi chú" ? (
-                <Notes {...{ items, edit }} />
-              ) : page === SPENDING ? (
-                <Spending {...{ money, today, commit }} />
-              ) : (
-                <Calendar
-                  items={items.filter(
-                    (i) => i.kind !== "task" || !archived.has(i.project),
-                  )}
-                  edit={edit}
-                  save={save}
-                  dues={yearOfDues(money)}
-                  openDue={() => go(SPENDING)}
-                />
-              )}
-            </div>
-          </main>
-        )}
-      </div>
-      {(task || (panel && !full)) && (
-        <>
-          <button
-            className="shade overlay"
-            aria-label={task ? "Ẩn chi tiết" : "Ẩn trợ lý"}
-            onClick={() => (task ? closeTask() : show(false))}
-          />
-          {task ? (
-            <TaskPanel
-              key={task.id}
-              task={task}
-              projects={projects}
-              error={modal ? "" : error}
-              update={updateTask}
-              remove={() => {
-                warn("");
-                begin({ item: task, original: task });
-                open(DELETE);
-              }}
-              close={closeTask}
-            />
-          ) : (
-            assistant
-          )}
-        </>
+        </div>
       )}
       <Dialog.Root
         open={!!modal}
@@ -841,12 +859,15 @@ function Workspace() {
           <Dialog.Overlay className="backdrop" />
           <Dialog.Content
             aria-describedby={undefined}
-            className={"dialog " + (light ? "light" : "")}
+            className={
+              "dialog " +
+              (dialog === SEARCH ? "finder" : dialog === "edit" ? "form" : "")
+            }
           >
             <Dialog.Title>
-              {modal === "edit"
+              {dialog === "edit"
                 ? (draft.id ? "Sửa " : "Thêm ") + vi(kind)
-                : modal}
+                : dialog}
             </Dialog.Title>
             {(error || (writing && clash)) && (
               <p role="alert">
@@ -854,55 +875,77 @@ function Workspace() {
                   "Mục này vừa được sửa trên máy khác. Nếu bấm Lưu, bản bạn đang viết sẽ thay bản đó."}
               </p>
             )}
-            <Dialog.Close className="close" aria-label="Đóng">
+            <Dialog.Close className="round close" aria-label="Đóng">
               <X />
             </Dialog.Close>
-            {modal === SYNC ? (
+            {dialog === "edit" && (
+              <button
+                form="item"
+                className="round confirm handy"
+                aria-label={"Lưu " + vi(kind)}
+                disabled={invalid || limit}
+              >
+                <Check />
+              </button>
+            )}
+            {dialog === SYNC ? (
               <SyncDialog />
-            ) : modal === TRANSFER ? (
+            ) : dialog === TRANSFER ? (
               <TransferDialog />
-            ) : modal === SETTINGS ? (
+            ) : dialog === SETTINGS ? (
               <>
-                <label>
-                  Tên hiển thị
-                  <input
-                    value={profile.name}
-                    maxLength={30}
-                    onChange={(e) =>
-                      preview({ ...profile, name: e.target.value })
-                    }
-                  />
-                </label>
-                <label>
-                  Giao diện
-                  <select
-                    value={light ? "Sáng" : "Tối"}
-                    onChange={(e) =>
-                      preview({ ...profile, light: e.target.value === "Sáng" })
-                    }
-                  >
-                    <option>Tối</option>
-                    <option>Sáng</option>
-                  </select>
-                </label>
-                <p>
+                <div className="group">
+                  <label className="field">
+                    Tên hiển thị
+                    <input
+                      value={profile.name}
+                      maxLength={30}
+                      placeholder="Chưa có"
+                      onChange={(e) =>
+                        preview({ ...profile, name: e.target.value })
+                      }
+                    />
+                  </label>
+                  <label className="field">
+                    Giao diện
+                    <select
+                      value={light ? "Sáng" : "Tối"}
+                      onChange={(e) =>
+                        preview({
+                          ...profile,
+                          light: e.target.value === "Sáng",
+                        })
+                      }
+                    >
+                      <option>Tối</option>
+                      <option>Sáng</option>
+                    </select>
+                    <ChevronsUpDown />
+                  </label>
+                </div>
+                <div className="group">
+                  <button className="item" onClick={() => open(SYNC)}>
+                    <span className="text">Đồng bộ</span>
+                    <span className="muted">
+                      <SyncLabel />
+                    </span>
+                    <ChevronRight />
+                  </button>
+                  <button className="item" onClick={() => open(TRANSFER)}>
+                    <span className="text">{TRANSFER}</span>
+                    <ChevronRight />
+                  </button>
+                </div>
+                <p className="roomy">
                   Ctrl / ⌘ K · Tìm kiếm và lệnh
                   <br />
-                  1–6 · Chuyển trang &nbsp; N · Thêm việc &nbsp; A · Trợ lý
+                  1–5 · Chuyển trang &nbsp; N · Thêm mục &nbsp; A · Trợ lý
                 </p>
                 <Button onClick={() => commit({ action: "profile", profile })}>
                   Lưu cài đặt
                 </Button>
-                <div className="wrap">
-                  <Button variant="outline" onClick={() => open(SYNC)}>
-                    Đồng bộ
-                  </Button>
-                  <Button variant="outline" onClick={() => open(TRANSFER)}>
-                    {TRANSFER}
-                  </Button>
-                </div>
               </>
-            ) : modal === UNSAVED ? (
+            ) : dialog === UNSAVED ? (
               <>
                 <p>
                   Bạn đang viết dở “
@@ -922,7 +965,7 @@ function Workspace() {
                   </Button>
                 </div>
               </>
-            ) : modal === SEARCH ? (
+            ) : dialog === SEARCH ? (
               <>
                 <input
                   aria-label="Tìm lệnh"
@@ -954,7 +997,7 @@ function Workspace() {
                   }}
                 >
                   {commands.map((c, j) => (
-                    <button className="row" key={j} onClick={c.run}>
+                    <button key={j} onClick={c.run}>
                       {c.label}
                       <CornerDownLeft />
                     </button>
@@ -962,7 +1005,7 @@ function Workspace() {
                   {!commands.length && "Không có kết quả"}
                 </div>
               </>
-            ) : modal === DELETE ? (
+            ) : dialog === DELETE ? (
               <>
                 <p>
                   Xóa “{draft.title}”? Các mục liên kết vẫn được giữ lại. Bạn
@@ -976,73 +1019,87 @@ function Workspace() {
               </>
             ) : (
               <form
+                id="item"
                 onSubmit={(e) => {
                   e.preventDefault();
                   saveDraft();
                 }}
               >
-                {field("title", "Tiêu đề")}
-                {kind !== "project" &&
-                  field("project", "Dự án", ["", ...projects.map((i) => i.id)])}
-                {kind !== "note" &&
-                  field(
-                    "date",
-                    kind === "event" ? "Ngày" : "Hạn hoàn thành",
-                    undefined,
-                    "date",
-                  )}
-                {kind === "event" && (
-                  <>
-                    {field("time", "Bắt đầu", undefined, "time")}
-                    {field("end", "Kết thúc", undefined, "time")}
-                    {draft.end <= draft.time && (
-                      <p>
-                        Giờ kết thúc phải sau giờ bắt đầu và trong cùng ngày.
-                      </p>
+                <input
+                  required
+                  autoFocus={!draft.id}
+                  aria-label="Tiêu đề"
+                  placeholder="Tiêu đề"
+                  value={draft.title}
+                  onChange={(e) => write({ ...draft, title: e.target.value })}
+                />
+                <div className="group">
+                  {kind === "note" && field("folder", "Thư mục")}
+                  {kind !== "note" &&
+                    field(
+                      "date",
+                      kind === "event" ? "Ngày" : "Hạn",
+                      undefined,
+                      "date",
                     )}
-                  </>
-                )}
-                {kind === "note" && field("folder", "Thư mục")}
-                {["project", "task"].includes(kind) &&
-                  field(
-                    "status",
-                    "Trạng thái",
-                    kind === "task"
-                      ? stages
-                      : ["Active", "Paused", "Completed", "Archived"],
+                  {kind === "event" && (
+                    <>
+                      {field("time", "Bắt đầu", undefined, "time")}
+                      {field("end", "Kết thúc", undefined, "time")}
+                    </>
                   )}
-                {kind === "task" && (
-                  <>
-                    {field("priority", "Mức ưu tiên", [
-                      "Low",
-                      "Medium",
-                      "High",
+                  {kind !== "project" &&
+                    field("project", "Dự án", [
+                      "",
+                      ...projects.map((i) => i.id),
                     ])}
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={draft.focus}
-                        onChange={(e) =>
-                          write({ ...draft, focus: e.target.checked })
-                        }
-                      />{" "}
-                      Ưu tiên việc này vào ngày đến hạn
-                    </label>
-                    {limit && <p>{LIMIT}</p>}
-                  </>
+                  {["project", "task"].includes(kind) &&
+                    field(
+                      "status",
+                      "Trạng thái",
+                      kind === "task"
+                        ? stages
+                        : ["Active", "Paused", "Completed", "Archived"],
+                    )}
+                  {kind === "task" && (
+                    <>
+                      {field("priority", "Mức ưu tiên", [
+                        "Low",
+                        "Medium",
+                        "High",
+                      ])}
+                      <label className="field">
+                        Ưu tiên trong ngày
+                        <input
+                          type="checkbox"
+                          checked={draft.focus}
+                          onChange={(e) =>
+                            write({ ...draft, focus: e.target.checked })
+                          }
+                        />
+                      </label>
+                    </>
+                  )}
+                </div>
+                {limit && <p className="red">{LIMIT}</p>}
+                {kind === "event" && draft.end <= draft.time && (
+                  <p className="red">
+                    Giờ kết thúc phải sau giờ bắt đầu và trong cùng ngày.
+                  </p>
                 )}
-                <label>
-                  {kind === "note"
-                    ? "Markdown"
-                    : kind === "task"
-                      ? "Ghi chú công việc"
-                      : "Mô tả"}
-                  <textarea
-                    rows={kind === "note" ? 9 : 3}
-                    value={draft.body}
-                    onChange={(e) => write({ ...draft, body: e.target.value })}
-                  />
-                </label>
+                <textarea
+                  aria-label={kind === "note" ? "Nội dung" : "Mô tả"}
+                  placeholder={
+                    kind === "note"
+                      ? "Nội dung, có thể viết bằng Markdown"
+                      : kind === "task"
+                        ? "Ghi chú công việc"
+                        : "Mô tả"
+                  }
+                  rows={kind === "note" ? 11 : 3}
+                  value={draft.body}
+                  onChange={(e) => write({ ...draft, body: e.target.value })}
+                />
                 <div className="bar">
                   {draft.id && (
                     <Button
@@ -1056,7 +1113,9 @@ function Workspace() {
                     </Button>
                   )}
                   <span className="grow" />
-                  <Button disabled={invalid || limit}>Lưu {vi(kind)}</Button>
+                  <Button className="roomy" disabled={invalid || limit}>
+                    Lưu {vi(kind)}
+                  </Button>
                 </div>
               </form>
             )}

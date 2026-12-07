@@ -163,28 +163,33 @@ describe("Personal OS", () => {
   it("restores money from a backup, and can undo that", () => {
     const device = createDevice(),
       other = createDevice(),
-      salary = {
-        id: "salary" as const,
-        kind: "salary" as const,
-        day: 7,
-        amount: 15_000_000,
+      settings = {
+        id: "settings" as const,
+        kind: "settings" as const,
+        payday: 10,
+        statement: 22,
+        due: 6,
       },
-      card = {
-        id: uuid(1),
-        kind: "card" as const,
-        name: "Thẻ A",
-        day: 15,
-        from: "2026-12",
-      };
-    device.commit({ action: "save-money", record: salary });
-    device.commit({ action: "save-money", record: card });
+      cycle = {
+        id: "cycle:2026-12",
+        kind: "cycle" as const,
+        salary: 20_000_000,
+        allowance: 8_000_000,
+        debt: 0,
+        statement: null,
+        paid: null,
+      },
+      // from the first version of the page
+      old = { id: uuid(1), kind: "card" as const, name: "Thẻ A", day: 15 };
+    for (const record of [settings, cycle, old])
+      device.commit({ action: "save-money", record });
     const money = readMoney(createBackup(device.local.read()));
-    expect(money).toEqual([salary, card]);
-    const own = { ...salary, day: 10 };
+    expect(money).toEqual([settings, cycle, old]);
+    const own = { ...settings, payday: 11 };
     other.commit({ action: "save-money", record: own });
     other.commit({ action: "import", items: [], money });
-    expect(other.getState().money).toEqual([own, card]);
-    other.commit({ action: "undo-import", ids: [card.id] });
+    expect(other.getState().money).toEqual([own, cycle, old]);
+    other.commit({ action: "undo-import", ids: [cycle.id, old.id] });
     expect(other.getState().money).toEqual([own]);
     expect(readMoney(JSON.stringify({ items: [] }))).toEqual([]);
   });

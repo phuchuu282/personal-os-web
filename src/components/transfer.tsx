@@ -13,10 +13,8 @@ const KINDS = {
   task: "việc",
   event: "sự kiện",
   note: "ghi chú",
-  salary: "cài đặt lương",
-  period: "kỳ chi tiêu",
-  card: "thẻ tín dụng",
-  bill: "lần đóng thẻ",
+  settings: "cài đặt chi tiêu",
+  cycle: "kỳ chi tiêu",
 };
 
 /** For example "2 dự án, 5 việc". */
@@ -29,7 +27,7 @@ const count = (items: Entry[]) =>
     }))
     .filter(({ n }) => n)
     .map(({ name, n }) => n + " " + name)
-    .join(", ");
+    .join(", ") || items.length + " mục";
 
 /** The data of "Việc của tôi" in this browser; it has the same address up to the folder. */
 const sibling = () => localStorage.getItem("qlcv:data");
@@ -89,8 +87,7 @@ export function TransferDialog() {
     return (
       <>
         <p>
-          <b>{found.from}</b> có{" "}
-          {count([...found.items, ...found.money]) || "0 mục"}.{" "}
+          <b>{found.from}</b> có {count([...found.items, ...found.money])}.{" "}
           {missing.length
             ? `Sẽ thêm ${count(missing)} chưa có ở đây. Mọi thứ đang có được giữ nguyên.`
             : "Không thiếu mục nào so với ở đây."}

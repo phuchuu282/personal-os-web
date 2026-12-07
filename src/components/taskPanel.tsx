@@ -1,8 +1,18 @@
 import { useState } from "react";
-import { Check, Trash2, X } from "lucide-react";
+import {
+  Calendar,
+  Check,
+  ChevronsUpDown,
+  CircleDashed,
+  Flag,
+  Layers,
+  RotateCcw,
+  Star,
+  Trash2,
+} from "lucide-react";
 import { type Item, stages } from "../lib/data";
 import { vi } from "../lib/vi";
-import { Button } from "./ui/button";
+import { Sheet } from "./sheet";
 
 /**
  * The details of one task, beside the page. Every change is saved at once, so closing
@@ -11,117 +21,136 @@ import { Button } from "./ui/button";
 export function TaskPanel({
   task,
   projects,
-  error,
   update,
+  toggle,
   remove,
   close,
 }: {
   task: Item;
   projects: Item[];
-  error: string;
   update: (changes: Partial<Item>) => void;
+  toggle: () => void;
   remove: () => void;
   close: () => void;
 }) {
   // A task needs a title, so an empty one stays here and is not saved.
   const [title, write] = useState<string | null>(null),
-    done = task.status === "Done";
+    done = task.status === "Done",
+    label = done ? "Đánh dấu chưa xong" : "Đánh dấu xong";
   const choice = (
     k: "project" | "status" | "priority",
-    label: string,
+    text: string,
+    Icon: typeof Star,
+    color: string,
     options: [value: string, text: string][],
   ) => (
-    <label>
-      {label}
+    <label className="field">
+      <span className="badgeIcon" style={{ background: color }}>
+        <Icon />
+      </span>
+      {text}
       <select value={task[k]} onChange={(e) => update({ [k]: e.target.value })}>
-        {options.map(([value, text]) => (
+        {options.map(([value, name]) => (
           <option key={value} value={value}>
-            {text}
+            {name}
           </option>
         ))}
       </select>
+      <ChevronsUpDown />
     </label>
   );
   const named = (values: string[]) =>
     values.map((v): [string, string] => [v, vi(v)]);
   return (
-    <section className="assistant details" aria-label="Chi tiết công việc">
-      <header>
+    <Sheet
+      title="Chi tiết"
+      className="details"
+      close={close}
+      action={
         <button
-          className={"check " + (done ? "done" : "")}
-          aria-label={"Đổi trạng thái " + task.title}
-          onClick={() => update({ status: done ? "Todo" : "Done" })}
+          className={"round " + (done ? "glass" : "finish")}
+          aria-label={label}
+          title={label}
+          onClick={toggle}
         >
-          {done && <Check />}
+          {done ? <RotateCcw /> : <Check />}
         </button>
-        <strong>Chi tiết công việc</strong>
-        <span className="grow" />
-        <Button
-          size="icon"
-          variant="ghost"
-          aria-label="Xóa công việc"
-          title="Xóa công việc"
-          onClick={remove}
-        >
-          <Trash2 />
-        </Button>
-        <Button
-          size="icon"
-          variant="ghost"
-          aria-label="Đóng chi tiết"
-          title="Đóng chi tiết"
-          onClick={close}
-        >
-          <X />
-        </Button>
-      </header>
-      {error && <p role="alert">{error}</p>}
+      }
+    >
       <div className="fields">
-        <input
+        <textarea
           className="name"
           aria-label="Tiêu đề"
+          rows={1}
           value={title ?? task.title}
           onChange={(e) => {
-            write(e.target.value);
-            const next = e.target.value.trim();
-            if (next) update({ title: next });
+            // It may take several lines on screen, but a title has only one.
+            const text = e.target.value.replace(/\n/g, " ");
+            write(text);
+            if (text.trim()) update({ title: text.trim() });
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.nativeEvent.isComposing)
+              e.currentTarget.blur();
           }}
           onBlur={() => write(null)}
         />
-        <div className="pair">
-          {choice("status", "Trạng thái", named(stages))}
-          {choice("priority", "Mức ưu tiên", named(["Low", "Medium", "High"]))}
-          <label>
-            Hạn hoàn thành
+        <div className="group">
+          {choice(
+            "status",
+            "Trạng thái",
+            CircleDashed,
+            "#0a84ff",
+            named(stages),
+          )}
+          <label className="field">
+            <span className="badgeIcon" style={{ background: "#ff453a" }}>
+              <Calendar />
+            </span>
+            Hạn
             <input
               type="date"
               value={task.date}
               onChange={(e) => update({ date: e.target.value })}
             />
           </label>
-          {choice("project", "Dự án", [
-            ["", "Không thuộc dự án"],
+          {choice(
+            "priority",
+            "Mức ưu tiên",
+            Flag,
+            "#ff9f0a",
+            named(["Low", "Medium", "High"]),
+          )}
+          {choice("project", "Dự án", Layers, "#7770f2", [
+            ["", "Không có"],
             ...projects.map((p): [string, string] => [p.id, p.title]),
           ])}
+          <label className="field">
+            <span className="badgeIcon" style={{ background: "#f0b400" }}>
+              <Star />
+            </span>
+            Ưu tiên trong ngày
+            <input
+              type="checkbox"
+              checked={task.focus}
+              onChange={(e) => update({ focus: e.target.checked })}
+            />
+          </label>
         </div>
-        <label>
-          <input
-            type="checkbox"
-            checked={task.focus}
-            onChange={(e) => update({ focus: e.target.checked })}
-          />{" "}
-          Ưu tiên việc này vào ngày đến hạn
-        </label>
-        <label className="note">
-          Ghi chú công việc
+        <label className="group note">
+          <small>Ghi chú công việc</small>
           <textarea
             placeholder="Các bước cần làm, link, điều cần nhớ…"
             value={task.body}
             onChange={(e) => update({ body: e.target.value })}
           />
         </label>
+        <button className="group removeTask" onClick={remove}>
+          <Trash2 />
+          Xóa công việc
+        </button>
+        <small className="saved">Tự lưu khi bạn viết</small>
       </div>
-      <small className="disclaimer">Tự lưu khi bạn viết</small>
-    </section>
+    </Sheet>
   );
 }

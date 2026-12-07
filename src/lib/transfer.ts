@@ -40,37 +40,28 @@ const item = z
   );
 
 const amount = z.number().int().nonnegative().nullable(),
-  month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
-  dayOfMonth = z.number().int().min(1).max(31);
+  dayOfMonth = z.number().int().min(1).max(31).nullable();
 const moneyRecord = z.discriminatedUnion("kind", [
   z.object({
-    id: z.literal("salary"),
-    kind: z.literal("salary"),
-    day: dayOfMonth.nullable(),
-    amount,
+    id: z.literal("settings"),
+    kind: z.literal("settings"),
+    payday: dayOfMonth,
+    statement: dayOfMonth,
+    due: dayOfMonth,
   }),
   z.object({
-    id: z.string().regex(/^period:\d{4}-(0[1-9]|1[0-2])$/),
-    kind: z.literal("period"),
-    start: z.iso.date(),
-    end: z.iso.date(),
+    id: z.string().regex(/^cycle:\d{4}-(0[1-9]|1[0-2])$/),
+    kind: z.literal("cycle"),
     salary: amount,
-    spent: amount,
+    allowance: amount,
+    debt: amount,
+    statement: amount,
+    paid: z.iso.date().nullable(),
   }),
-  z.object({
-    id: z.uuid(),
-    kind: z.literal("card"),
-    name: z.string().trim().min(1),
-    day: dayOfMonth,
-    from: month,
-  }),
-  z.object({
-    id: z.string().startsWith("bill:"),
-    kind: z.literal("bill"),
-    card: z.uuid(),
-    month,
-    amount,
-    paid: z.boolean(),
+  z.looseObject({
+    id: z.string().min(1),
+    kind: z.enum(["salary", "period", "card", "bill"]),
+    day: dayOfMonth.optional(),
   }),
 ]);
 
@@ -217,7 +208,7 @@ export function readTransfer(raw: string): Item[] {
   );
 }
 
-/** Salary, periods and cards. Only backups of this app have them. */
+/** Everything on the spending page. Only backups of this app have them. */
 export function readMoney(raw: string): Money[] {
   if (JSON.parse(raw)?.app !== "personal-os") return [];
   const result = z

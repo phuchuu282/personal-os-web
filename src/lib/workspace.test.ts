@@ -99,6 +99,18 @@ describe("workspace", () => {
     ]);
   });
 
+  it("takes a deletion back, to the place it had", () => {
+    for (const id of "abc") save(id);
+    const before = workspace.getState().items;
+    workspace.commit({ action: "delete", id: "b" });
+    expect(find("b")).toBeUndefined();
+    workspace.commit({ action: "restore", id: "b" });
+    expect(workspace.getState().items).toEqual(before);
+    const counted = saves;
+    workspace.commit({ action: "restore", id: "b" });
+    expect(saves).toBe(counted);
+  });
+
   it("reports a failed save and does not show the unsaved change", () => {
     backend.full = true;
     expect(save("a")).toContain("Chưa lưu được");
