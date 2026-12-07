@@ -1,4 +1,4 @@
-import type { Item } from "./data";
+import { blank, type Item } from "./data";
 
 const KEY = "personal-os:draft";
 
@@ -24,7 +24,14 @@ export function storeDraft(draft: Draft | null) {
 export function loadDraft(): Draft | null {
   try {
     const draft = JSON.parse(localStorage.getItem(KEY) ?? "null");
-    return draft?.item?.kind && draft.original ? draft : null;
+    if (!draft?.item?.kind || !draft.original) return null;
+    // It may have been written with an earlier version, where something was missing.
+    const { item, original } = draft,
+      whole = blank(item.kind);
+    return {
+      item: { ...whole, ...item },
+      original: { ...whole, ...original },
+    };
   } catch {
     return null;
   }

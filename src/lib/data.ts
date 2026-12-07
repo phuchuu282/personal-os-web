@@ -41,6 +41,8 @@ export type Item = {
   time: string;
   end: string;
   folder: string;
+  /** Tasks of a project can be put together under a name; "" = none. */
+  group: string;
   focus: boolean;
 };
 export function blank(kind: Item["kind"]): Item {
@@ -56,11 +58,14 @@ export function blank(kind: Item["kind"]): Item {
     time: "10:00",
     end: "11:00",
     folder: "Cá nhân",
+    group: "",
     focus: false,
   };
 }
+/** Chosen instead of a project: the tasks that belong to none. */
+export const LOOSE = "loose";
 /** The project on screen: the chosen one, or else the first that is not archived. */
-export function shownProject(items: Item[], id: string) {
+function shownProject(items: Item[], id: string) {
   const projects = items.filter((i) => i.kind === "project");
   return (
     projects.find((p) => p.id === id) ??
@@ -73,3 +78,50 @@ export const phaseOf = (now: Date) =>
     : now.getHours() < 18
       ? "afternoon"
       : "evening";
+
+const shades = [
+  "#f9ea8f",
+  "#ffc88f",
+  "#e3b6e3",
+  "#b4e8d0",
+  "#c9bfe8",
+  "#b8dcf7",
+  "#f7b9b4",
+  "#cfe3a1",
+];
+/** The groups of these tasks, as they first come up, each with its own shade. */
+export function groupsOf(tasks: Item[]): Map<string, string> {
+  const names = [...new Set(tasks.map((i) => i.group))].filter(Boolean),
+    // By name, so that moving tasks around does not change the shades.
+    sorted = [...names].sort();
+  return new Map(
+    names.map((g) => [g, shades[sorted.indexOf(g) % shades.length]]),
+  );
+}
+/** Whole days from today until then. */
+export const daysUntil = (date: string, today: string) =>
+  Math.round((Date.parse(date) - Date.parse(today)) / 864e5);
+
+/** What the page shows of all tasks. */
+export interface Place {
+  /** "" = the first one, LOOSE = tasks without one */
+  project: string;
+  /** "" = all */
+  group: string;
+  /** Only what is done. */
+  done: boolean;
+}
+
+/** The tasks of a place, before its group is looked at. */
+export function lookUp(items: Item[], place: Place) {
+  const tasks = items.filter((i) => i.kind === "task"),
+    chosen = shownProject(items, place.project),
+    loose = tasks.filter((i) => !i.project),
+    project =
+      place.project === LOOSE || (!chosen && loose.length) ? undefined : chosen;
+  return {
+    project,
+    loose,
+    own: project ? tasks.filter((i) => i.project === project.id) : loose,
+  };
+}

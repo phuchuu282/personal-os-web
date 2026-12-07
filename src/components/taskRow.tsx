@@ -31,23 +31,22 @@ const BUTTONS = 132,
   TICK = 84;
 
 /**
- * A task in a list. With a finger: right ticks it off, left shows two buttons, holding
- * opens the menu. With a mouse the menu is on the right button.
+ * What fingers can do with a task in a list: right ticks it off, left shows two buttons,
+ * holding opens the menu. With a mouse the menu is on the right button.
  */
-export function TaskRow({
+export function Swipe({
   task,
-  today,
-  project,
-  color,
+  className = "",
   selected,
   act,
+  children,
 }: {
   task: Item;
-  today: string;
-  project?: string;
-  color: string;
+  className?: string;
   selected?: boolean;
   act: TaskActions;
+  /** `press` makes a click close the buttons first, if they are open. */
+  children: (press: (run: (i: Item) => void) => () => void) => React.ReactNode;
 }) {
   const row = useRef<HTMLDivElement>(null),
     touch = useRef<Touching | null>(null),
@@ -56,9 +55,7 @@ export function TaskRow({
     ignore = useRef(false),
     byTouch = useRef(false),
     [x, shift] = useState(0),
-    [moving, move] = useState(false),
-    done = task.status === "Done",
-    late = !!task.date && task.date < today && !done;
+    [moving, move] = useState(false);
 
   useEffect(() => () => clearTimeout(hold.current), []);
   useEffect(() => {
@@ -116,7 +113,10 @@ export function TaskRow({
       </div>
       <div
         className={
-          "task " + (moving ? "moving " : "") + (selected ? "selected" : "")
+          "task " +
+          (moving ? "moving " : "") +
+          (selected ? "selected " : "") +
+          className
         }
         style={x ? { transform: `translateX(${x}px)` } : undefined}
         onPointerDown={(e) => {
@@ -163,31 +163,59 @@ export function TaskRow({
             });
         }}
       >
-        <button
-          className={"check " + (done ? "done" : "")}
-          aria-label={"Đổi trạng thái " + task.title}
-          onClick={() => (x ? shift(0) : act.toggle(task))}
-        >
-          {done && <Check />}
-        </button>
-        <button
-          className={"title " + (done ? "strike" : "")}
-          onClick={() => (x ? shift(0) : act.open(task))}
-        >
-          <span>{task.title}</span>
-          <small>
-            <i style={{ background: color }} />
-            {project || "Chưa thuộc dự án"}
-            {task.date && task.date !== today && (
-              <span className={late ? "red" : ""}>
-                {" "}
-                · {near(task.date, today)}
-              </span>
-            )}
-          </small>
-        </button>
-        {task.focus && <Star className="star" aria-label="Ưu tiên" />}
+        {children((run) => () => (x ? shift(0) : run(task)))}
       </div>
     </div>
+  );
+}
+
+export function TaskRow({
+  task,
+  today,
+  project,
+  color,
+  selected,
+  act,
+}: {
+  task: Item;
+  today: string;
+  project?: string;
+  color: string;
+  selected?: boolean;
+  act: TaskActions;
+}) {
+  const done = task.status === "Done",
+    late = !!task.date && task.date < today && !done;
+  return (
+    <Swipe {...{ task, selected, act }}>
+      {(press) => (
+        <>
+          <button
+            className={"check " + (done ? "done" : "")}
+            aria-label={"Đổi trạng thái " + task.title}
+            onClick={press(act.toggle)}
+          >
+            {done && <Check />}
+          </button>
+          <button
+            className={"title " + (done ? "strike" : "")}
+            onClick={press(act.open)}
+          >
+            <span>{task.title}</span>
+            <small>
+              <i style={{ background: color }} />
+              {project || "Chưa thuộc dự án"}
+              {task.date && task.date !== today && (
+                <span className={late ? "red" : ""}>
+                  {" "}
+                  · {near(task.date, today)}
+                </span>
+              )}
+            </small>
+          </button>
+          {task.focus && <Star className="star" aria-label="Ưu tiên" />}
+        </>
+      )}
+    </Swipe>
   );
 }

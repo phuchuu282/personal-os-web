@@ -145,6 +145,14 @@ describe("Personal OS", () => {
     expect(readTransfer(raw)).toEqual(items);
   });
 
+  it("reads backups from before there were groups", () => {
+    const { group: _, ...old } = item(1),
+      items = [old, item(2, { group: "Test ads" })];
+    expect(readTransfer(JSON.stringify({ items })).map((i) => i.group)).toEqual(
+      ["", "Test ads"],
+    );
+  });
+
   it("adds what is missing, keeps the rest, and can be undone", () => {
     const device = createDevice();
     device.commit({ action: "save", item: item(1, { title: "Đã sửa" }) });

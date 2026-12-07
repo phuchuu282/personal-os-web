@@ -12,7 +12,8 @@ import {
   type CollisionDetection,
   type DragMoveEvent,
 } from "@dnd-kit/core";
-import { AlignLeft, Calendar, Flag } from "lucide-react";
+import { AlignLeft, Calendar, Flag, SquareCheck } from "lucide-react";
+import { boxes } from "../lib/blocks";
 import { near, stages, type Item } from "../lib/data";
 import { vi } from "../lib/vi";
 import type { Move } from "../lib/board";
@@ -56,7 +57,8 @@ function target(e: DragMoveEvent): Move | null {
 }
 function Text({ item, today }: { item: Item; today: string }) {
   const done = item.status === "Done",
-    late = item.date < today ? "red" : item.date === today ? "gold" : "";
+    late = item.date < today ? "red" : item.date === today ? "gold" : "",
+    steps = boxes(item.body);
   return (
     <>
       <b className={done ? "strike" : ""}>{item.title}</b>
@@ -73,12 +75,20 @@ function Text({ item, today }: { item: Item; today: string }) {
             Cao
           </span>
         )}
-        {item.body.trim() && (
+        {steps.all ? (
           <span>
-            <AlignLeft />
-            Ghi chú
+            <SquareCheck />
+            {steps.done}/{steps.all}
           </span>
+        ) : (
+          item.body.trim() && (
+            <span>
+              <AlignLeft />
+              Ghi chú
+            </span>
+          )
         )}
+        {item.group && <span># {item.group}</span>}
       </small>
     </>
   );

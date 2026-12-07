@@ -37,12 +37,15 @@ import {
   colors,
   day,
   fmt,
+  groupsOf,
   type Item,
+  lookUp,
   phaseOf,
-  shownProject,
+  type Place,
   stages,
 } from "./lib/data";
-import { Calendar, Notes, Projects } from "./components/views";
+import { ProjectNav, Projects } from "./components/projects";
+import { Calendar, Notes } from "./components/views";
 import { Scene } from "./components/scene";
 import { Sheet } from "./components/sheet";
 import { Spending } from "./components/spending";
@@ -55,8 +58,9 @@ import { TransferDialog } from "./components/transfer";
 import { Button } from "./components/ui/button";
 import { changedFields, loadDraft, type Draft, storeDraft } from "./lib/draft";
 import { useLayer, usePage } from "./lib/history";
-import { PHONE, useMedia, WIDE } from "./lib/media";
+import { HUGE, PHONE, ROOMY, useMedia, WIDE } from "./lib/media";
 import { keyDates, reminders } from "./lib/money";
+import { closePop, usePopOpen } from "./lib/pops";
 import type { Change } from "./lib/workspace";
 import { useSync, useSyncTrouble, useWorkspace, workspace } from "./store";
 const TODAY = "Hôm nay",
@@ -136,7 +140,10 @@ function Workspace() {
     connected = useSync((s) => s.repo !== null),
     trouble = useSyncTrouble(),
     phone = useMedia(PHONE),
-    wide = useMedia(WIDE);
+    roomy = useMedia(ROOMY),
+    wide = useMedia(WIDE),
+    huge = useMedia(HUGE),
+    popped = usePopOpen();
   const [page, nav] = usePage(pages),
     [panel, show] = useState(false),
     // The task whose details take the place of the assistant.
@@ -144,7 +151,13 @@ function Workspace() {
     [menu, popup] = useState<{ id: string; at: Anchor } | null>(null),
     [toast, say] = useState<Toast | null>(null),
     // What the pages show; "" is the usual.
-    [projectId, pickProject] = useState(""),
+    [place, pickPlace] = useState<Place>({
+      project: "",
+      group: "",
+      done: false,
+    }),
+    // Where the list of projects has no room of its own, it opens on top of the page.
+    [browsing, browse] = useState(false),
     [noteId, pickNote] = useState(""),
     [folder, pickFolder] = useState(""),
     [month, pickMonth] = useState(""),
@@ -173,6 +186,9 @@ function Workspace() {
     menuTask = menu && items.find((i) => i.id === menu.id),
     /** Without enough room the panel covers the page. */
     covered = !wide && (panel || !!task),
+    docked = wide && (panel || !!task),
+    beside = page === PROJECTS && roomy && (huge || !docked),
+    drawer = browsing && page === PROJECTS && !beside && !docked,
     reading = phone && page === NOTES && items.some((i) => i.id === noteId),
     view = page + (reading ? noteId : ""),
     scrolled = down === view;
@@ -218,7 +234,8 @@ function Workspace() {
   useEffect(() => {
     if (chat.length) talking.current?.scrollTo({ top: 99999 });
   }, [chat]);
-  const go = (p: string) => {
+  const projects = items.filter((i) => i.kind === "project"),
+    go = (p: string) => {
       if (p === page) main.current?.scrollTo({ top: 0, behavior: "smooth" });
       nav(p);
       open("");
@@ -226,8 +243,16 @@ function Workspace() {
       popup(null);
       pickNote("");
       pickMonth("");
+      browse(false);
       if (!wide) show(false);
     },
+    /** What the buttons with the names of the pages do. */
+    visit = (p: string) => {
+      go(p);
+      if (p === PROJECTS && !roomy && projects.length) browse(true);
+    },
+    pickProject = (id: string) =>
+      pickPlace({ project: id, group: "", done: false }),
     assist = (visible: boolean) => {
       select("");
       show(visible);
@@ -280,21 +305,29 @@ function Workspace() {
     },
     /** Closes what lies on top; returns whether that was all. */
     closeTop = () => {
-      if (modal) return close() && !menuTask && !covered && !reading;
+      const below = () => covered || drawer || reading;
+      if (modal) return close() && !menuTask && !below();
+      if (closePop()) return !below();
       if (menuTask) {
         popup(null);
-        return !covered && !reading;
+        return !below();
       }
       if (covered) {
         assist(false);
-        return !reading;
+        return !drawer && !reading;
+      }
+      if (drawer) {
+        browse(false);
+        return true;
       }
       pickNote("");
       return true;
     };
-  useLayer(!!modal || !!menuTask || covered || reading, closeTop);
+  useLayer(
+    !!modal || !!menuTask || popped || covered || drawer || reading,
+    closeTop,
+  );
   const today = day(0, now),
-    projects = items.filter((i) => i.kind === "project"),
     archived = new Set(
       projects.filter((i) => i.status === "Archived").map((i) => i.id),
     ),
@@ -491,22 +524,37 @@ function Workspace() {
       tasks.filter((i) => i.focus && i.date === task.date && i.id !== task.id)
         .length >= 3,
     limit = kind === "task" && crowded(draft),
-    /** Changes a saved task, starting from what is saved and not from what is on screen. */
+    /**
+     * Changes a saved task, starting from what is saved and not from what is on screen.
+     * Returns whether it is saved.
+     */
     update = (
       id: string,
       changes: Partial<Item>,
       done?: Omit<Toast, "undo">,
-    ) => {
+    ): boolean => {
       const own = workspace.getState().items.find((i) => i.id === id);
-      if (!own) return;
+      if (!own) return false;
+      // The groups of another project are not the same.
+      if (
+        changes.project !== undefined &&
+        !tasks.some(
+          (i) => i.project === changes.project && i.group === own.group,
+        )
+      )
+        changes = { group: "", ...changes };
       const item = { ...own, ...changes };
-      if (("focus" in changes || "date" in changes) && crowded(item))
-        return say({ text: LIMIT, Icon: CircleAlert });
+      if (("focus" in changes || "date" in changes) && crowded(item)) {
+        say({ text: LIMIT, Icon: CircleAlert });
+        // Nothing is lost by that.
+        return true;
+      }
       const before = Object.fromEntries(
         Object.keys(changes).map((k) => [k, own[k as keyof Item]]),
       );
-      if (commit({ action: "save", item }) && done)
-        say({ ...done, undo: () => update(id, before) });
+      const saved = commit({ action: "save", item });
+      if (saved && done) say({ ...done, undo: () => update(id, before) });
+      return saved;
     },
     act: TaskActions = {
       open: edit,
@@ -562,12 +610,17 @@ function Workspace() {
         ...blank(added),
         ...(page === NOTES && folder && { folder }),
         ...(page === PROJECTS && {
-          project: shownProject(items, projectId)?.id ?? "",
+          project: lookUp(items, place).project?.id ?? "",
+          group: place.group,
         }),
       }),
     saveDraft = () => {
       if (invalid || limit) return open("edit");
-      const item = { ...draft, title: draft.title.trim() };
+      const item = {
+        ...draft,
+        title: draft.title.trim(),
+        group: draft.project ? draft.group.trim() : "",
+      };
       // Fields that were not touched here keep what other devices made of them.
       save(
         latest
@@ -606,6 +659,8 @@ function Workspace() {
   );
   useEffect(() => {
     function keydown(e: KeyboardEvent) {
+      // Something on the page has already dealt with it.
+      if (e.defaultPrevented) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         if (!unsaved) palette();
@@ -613,17 +668,20 @@ function Workspace() {
         return;
       }
       if (e.key === "Escape") {
-        if (modal) return;
+        if (modal || closePop()) return;
         if (menuTask) popup(null);
+        else if (drawer) browse(false);
         else assist(false);
         return;
       }
       if (
         modal ||
         menuTask ||
+        popped ||
         e.ctrlKey ||
         e.metaKey ||
         e.altKey ||
+        (e.target as HTMLElement).isContentEditable ||
         /INPUT|TEXTAREA|SELECT/.test((e.target as HTMLElement).tagName)
       )
         return;
@@ -637,14 +695,32 @@ function Workspace() {
     window.addEventListener("keydown", keydown);
     return () => window.removeEventListener("keydown", keydown);
   });
-  const addLabel = "Thêm " + vi(added);
+  const addLabel = "Thêm " + vi(added),
+    navigation = (
+      <ProjectNav
+        pick={(to) => {
+          pickPlace(to);
+          browse(false);
+          main.current?.scrollTo({ top: 0 });
+        }}
+        color={colorOf}
+        search={palette}
+        {...{ items, place, edit }}
+      />
+    ),
+    groupNames = [
+      ...groupsOf(tasks.filter((i) => i.project === draft.project)).keys(),
+    ];
   return (
     <div className="shell">
       <div
         className={
           "workspace " +
-          (covered ? "pushed " : "") +
-          (wide && (task || panel) ? "docked" : "")
+          (covered || drawer ? "pushed " : "") +
+          (docked ? "docked " : "") +
+          (task ? "withTask " : "") +
+          (page === PROJECTS ? "onProjects " : "") +
+          (beside ? "withNav" : "")
         }
       >
         <main
@@ -679,12 +755,12 @@ function Workspace() {
               />
             ) : page === PROJECTS ? (
               <Projects
-                id={projectId}
-                pick={pickProject}
+                pick={pickPlace}
                 move={commit}
-                color={colorOf}
                 selected={task?.id}
-                {...{ items, today, edit, act }}
+                browse={beside || docked ? undefined : () => browse(true)}
+                openSync={() => open(SYNC)}
+                {...{ items, today, place, edit, add, act }}
               />
             ) : page === NOTES ? (
               <Notes
@@ -735,6 +811,12 @@ function Workspace() {
             </Icon>
           </div>
         </header>
+        {beside && (
+          <nav className="projectNav" aria-label="Dự án và nhóm việc">
+            <h3>Dự án</h3>
+            {navigation}
+          </nav>
+        )}
         <aside className="glass">
           <div className="brand">
             <Orbit />
@@ -747,7 +829,7 @@ function Workspace() {
                 <button
                   key={s}
                   aria-current={s === page ? "page" : undefined}
-                  onClick={() => go(s)}
+                  onClick={() => visit(s)}
                 >
                   <I />
                   {s}
@@ -786,7 +868,7 @@ function Workspace() {
                 <button
                   key={s}
                   aria-current={s === page ? "page" : undefined}
-                  onClick={() => go(s)}
+                  onClick={() => visit(s)}
                 >
                   <I />
                   {s}
@@ -799,12 +881,37 @@ function Workspace() {
           </button>
         </div>
       </div>
+      {drawer && !covered && (
+        <Sheet title="Dự án" className="projectNav" close={() => browse(false)}>
+          <div className="inside">{navigation}</div>
+        </Sheet>
+      )}
       {task ? (
         <TaskPanel
           key={task.id}
           task={task}
           projects={projects}
+          groups={groupsOf(
+            tasks.filter((i) => task.project && i.project === task.project),
+          )}
+          color={colorOf}
           update={(changes) => update(task.id, changes)}
+          tomorrow={() => act.tomorrow(task)}
+          createProject={(title) => {
+            const id = crypto.randomUUID();
+            if (
+              commit({
+                action: "save",
+                item: { ...blank("project"), id, title, date: "" },
+              })
+            )
+              update(task.id, { project: id });
+          }}
+          openProject={() => {
+            const { project } = task;
+            go(PROJECTS);
+            pickProject(project);
+          }}
           toggle={() => {
             act.toggle(task);
             if (!wide && task.status !== "Done") assist(false);
@@ -1053,6 +1160,26 @@ function Workspace() {
                       "",
                       ...projects.map((i) => i.id),
                     ])}
+                  {kind === "task" && draft.project && (
+                    <label className="field">
+                      Nhóm việc
+                      <input
+                        type="text"
+                        list="groups"
+                        maxLength={60}
+                        placeholder="Không có"
+                        value={draft.group}
+                        onChange={(e) =>
+                          write({ ...draft, group: e.target.value })
+                        }
+                      />
+                      <datalist id="groups">
+                        {groupNames.map((g) => (
+                          <option key={g} value={g} />
+                        ))}
+                      </datalist>
+                    </label>
+                  )}
                   {["project", "task"].includes(kind) &&
                     field(
                       "status",

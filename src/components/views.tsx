@@ -5,150 +5,10 @@ import grid from "@fullcalendar/daygrid";
 import time from "@fullcalendar/timegrid";
 import interaction, { Draggable } from "@fullcalendar/interaction";
 import Markdown from "react-markdown";
-import { ChevronLeft, Ellipsis, Plus, Search, SquarePen } from "lucide-react";
-import type { Move } from "../lib/board";
-import { blank, day, fmt, type Item, near, shownProject } from "../lib/data";
-import { fold, vi } from "../lib/vi";
-import { Board } from "./board";
-import { Ring } from "./ring";
-import { TaskRow, type TaskActions } from "./taskRow";
+import { ChevronLeft, Search, SquarePen } from "lucide-react";
+import { blank, day, type Item, near } from "../lib/data";
+import { fold } from "../lib/vi";
 import { Button } from "./ui/button";
-
-export function Projects({
-  items,
-  today,
-  id,
-  pick,
-  edit,
-  act,
-  move,
-  color,
-  selected,
-}: {
-  items: Item[];
-  today: string;
-  /** "" = the first one */
-  id: string;
-  pick: (id: string) => void;
-  edit: (i: Item) => void;
-  act: TaskActions;
-  move: (m: Move) => void;
-  color: (project: string) => string;
-  selected?: string;
-}) {
-  const all = items.filter((i) => i.kind === "project"),
-    old = all.filter((i) => i.status === "Archived"),
-    [list, toggle] = useState(false),
-    p = shownProject(items, id),
-    archived = p?.status === "Archived",
-    projects = archived ? old : all.filter((i) => i.status !== "Archived"),
-    tasks = items.filter((i) => i.kind === "task"),
-    own = tasks.filter((i) => i.project === p?.id),
-    loose = tasks.filter((i) => !i.project),
-    about =
-      p && [p.body.trim(), p.date && "Hạn " + fmt(p.date)].filter(Boolean);
-  const rows = (some: Item[], project?: Item) => (
-    <div className="group">
-      {some.map((i) => (
-        <TaskRow
-          key={i.id}
-          task={i}
-          project={project?.title}
-          color={color(i.project)}
-          selected={i.id === selected}
-          {...{ today, act }}
-        />
-      ))}
-    </div>
-  );
-  return (
-    <>
-      <div className="bar">
-        <h1>Dự án</h1>
-        {old.length > 0 && (
-          <button
-            className="link"
-            onClick={() => pick(archived ? "" : old[0].id)}
-          >
-            {archived ? "Dự án hiện tại" : "Đã lưu trữ"}
-          </button>
-        )}
-      </div>
-      <div className="projects">
-        {projects.map((x) => {
-          const t = tasks.filter((i) => i.project === x.id),
-            part =
-              t.filter((i) => i.status === "Done").length / (t.length || 1);
-          return (
-            <button
-              key={x.id}
-              className={x === p ? "chosen" : ""}
-              aria-pressed={x === p}
-              style={{ "--own": color(x.id) } as React.CSSProperties}
-              onClick={() => pick(x.id)}
-            >
-              <Ring part={part} size={40} width={5} />
-              <b>{x.title}</b>
-              <small>
-                {x.status !== "Active" && !archived && vi(x.status) + " · "}
-                {Math.round(100 * part)}% hoàn thành
-              </small>
-            </button>
-          );
-        })}
-        {!archived && (
-          <button className="new" onClick={() => edit(blank("project"))}>
-            <Plus />
-            <b>Dự án mới</b>
-          </button>
-        )}
-      </div>
-      {p && (
-        <>
-          {!!about?.length && <p className="about">{about.join(" · ")}</p>}
-          <div className="bar">
-            <div className="segments">
-              {["Bảng", "Danh sách"].map((x, j) => (
-                <button
-                  key={x}
-                  className={list === !!j ? "on" : ""}
-                  aria-pressed={list === !!j}
-                  onClick={() => toggle(!!j)}
-                >
-                  {x}
-                </button>
-              ))}
-            </div>
-            <button
-              className="round"
-              aria-label={"Sửa dự án " + p.title}
-              title="Sửa dự án"
-              onClick={() => edit(p)}
-            >
-              <Ellipsis />
-            </button>
-          </div>
-          {!list ? (
-            <Board key={p.id} tasks={own} {...{ today, act, move, selected }} />
-          ) : own.length ? (
-            rows(own, p)
-          ) : (
-            <p className="group none">Dự án này chưa có việc.</p>
-          )}
-        </>
-      )}
-      {!archived && loose.length > 0 && (
-        <>
-          <div className="section">
-            <h2>Chưa thuộc dự án</h2>
-            <button onClick={() => edit(blank("task"))}>Thêm</button>
-          </div>
-          {rows(loose)}
-        </>
-      )}
-    </>
-  );
-}
 
 /** The text of a note on one line. */
 const preview = (body: string) =>
@@ -284,6 +144,9 @@ export function Notes({
   );
 }
 
+/** This many tasks are offered for the calendar at first. */
+const SOON = 8;
+
 export function Calendar({
   items,
   today,
@@ -303,7 +166,13 @@ export function Calendar({
   openDate: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null),
-    open = items.filter((i) => i.kind === "task" && i.status !== "Done");
+    [every, showEvery] = useState(false),
+    // The soonest first, those without a date last.
+    open = items
+      .filter((i) => i.kind === "task" && i.status !== "Done")
+      .sort((a, b) => (a.date || "9").localeCompare(b.date || "9")),
+    // One more than fits would only be replaced by the button.
+    short = !every && open.length > SOON + 1;
   useEffect(() => {
     const d = new Draggable(ref.current!, {
       itemSelector: ".drag",
@@ -321,7 +190,7 @@ export function Calendar({
     <>
       <h1>Lịch</h1>
       <div ref={ref} className="chips">
-        {open.map((i) => (
+        {(short ? open.slice(0, SOON) : open).map((i) => (
           <button
             key={i.id}
             data-id={i.id}
@@ -329,10 +198,15 @@ export function Calendar({
             onClick={() => edit(i)}
           >
             <i style={{ background: color(i.project) }} />
-            {i.title}
+            <span>{i.title}</span>
             {i.date && <small>{near(i.date, today)}</small>}
           </button>
         ))}
+        {open.length > SOON + 1 && (
+          <button className="chip active" onClick={() => showEvery(!every)}>
+            {short ? `Thêm ${open.length - SOON} việc` : "Thu gọn"}
+          </button>
+        )}
       </div>
       {open.length > 0 && (
         <p className="hint">

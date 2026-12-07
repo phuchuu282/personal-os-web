@@ -69,7 +69,7 @@ export default defineConfig({
   base: "./",
   // One file on purpose: an open page could not load a missing part of itself after a new
   // version went online. The service worker keeps the file on the device.
-  build: { chunkSizeWarningLimit: 1000 },
+  build: { chunkSizeWarningLimit: 1300 },
   // The project sits in a Dropbox folder that is also an Obsidian vault. Their file
   // watchers lock Vite's cache while it is being renamed (EBUSY, blank page), so
   // keep the cache outside.

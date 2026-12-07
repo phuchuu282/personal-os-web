@@ -117,6 +117,18 @@ describe("workspace", () => {
     expect(find("a")).toBeUndefined();
   });
 
+  it("reads tasks from before there were groups", () => {
+    save("a", { project: "p", group: "Test ads" });
+    save("b", { project: "p" });
+    const data = JSON.parse(backend.getItem(DATA_KEY)!);
+    for (const i of data.items) if (i.id !== "a") delete i.group;
+    backend.setItem(DATA_KEY, JSON.stringify(data));
+    workspace.load();
+    expect([find("a").group, find("b").group]).toEqual(["Test ads", ""]);
+    save("b", { ...find("b"), group: "Đơn hàng" });
+    expect(find("b").group).toBe("Đơn hàng");
+  });
+
   it("never overwrites data it cannot read", () => {
     backend.setItem(DATA_KEY, "{broken");
     workspace.load();

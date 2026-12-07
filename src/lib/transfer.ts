@@ -28,6 +28,7 @@ const item = z
     time: clock,
     end: clock,
     folder: z.string(),
+    group: z.string().default(""),
     focus: z.boolean(),
   })
   .refine(

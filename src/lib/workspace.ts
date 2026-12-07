@@ -60,9 +60,12 @@ export function visibleItems(data: Data): Item[] {
     projects = new Set(
       live.filter((i) => i.kind === "project").map((i) => i.id),
     );
-  return live.map(({ order: _o, updatedAt: _u, deletedAt: _d, ...i }) =>
-    i.project && !projects.has(i.project) ? { ...i, project: "" } : i,
-  );
+  return live.map(({ order: _o, updatedAt: _u, deletedAt: _d, ...i }) => ({
+    ...i,
+    project: projects.has(i.project) ? i.project : "",
+    // Not there in what earlier versions saved.
+    group: i.group ?? "",
+  }));
 }
 
 export const visibleMoney = (data: Data): Money[] =>

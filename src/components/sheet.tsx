@@ -1,6 +1,27 @@
-import { useEffect, useRef } from "react";
+import { createContext, useContext, useEffect, useRef } from "react";
 import { X } from "lucide-react";
 import { PHONE } from "../lib/media";
+
+const Leave = createContext(() => {});
+/** Closes the sheet around it, the way a sheet goes. */
+export function CloseSheet({
+  className,
+  children,
+}: {
+  className: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      className={className}
+      aria-label="Đóng"
+      title="Đóng"
+      onClick={useContext(Leave)}
+    >
+      {children}
+    </button>
+  );
+}
 
 /**
  * What opens beside the page on a wide screen and from below on a phone. There it follows
@@ -10,12 +31,15 @@ export function Sheet({
   title,
   className,
   action,
+  bar,
   close,
   children,
 }: {
   title: string;
   className: string;
-  action: React.ReactNode;
+  action?: React.ReactNode;
+  /** In place of the title with a button on each side. */
+  bar?: React.ReactNode;
   close: () => void;
   children: React.ReactNode;
 }) {
@@ -73,16 +97,17 @@ export function Sheet({
           }}
           onPointerCancel={() => pull.current && settle(false)}
         >
-          <button
-            className="round glass"
-            aria-label="Đóng"
-            title="Đóng"
-            onClick={leave}
-          >
-            <X />
-          </button>
-          <strong>{title}</strong>
-          {action}
+          <Leave value={leave}>
+            {bar ?? (
+              <>
+                <CloseSheet className="round glass">
+                  <X />
+                </CloseSheet>
+                <strong>{title}</strong>
+                {action ?? <span className="round nothing" />}
+              </>
+            )}
+          </Leave>
         </header>
         {children}
       </section>
