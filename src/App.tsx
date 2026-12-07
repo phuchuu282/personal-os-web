@@ -33,6 +33,7 @@ import {
 import { type Item, blank, day, fmt, colors, stages } from "./lib/data";
 import { Projects, Notes, Calendar } from "./components/views";
 import { SyncDialog, SyncLabel } from "./components/sync";
+import { TaskPanel } from "./components/taskPanel";
 import { TransferDialog } from "./components/transfer";
 import Landscape from "./components/landscape";
 import { Button } from "./components/ui/button";
@@ -47,7 +48,9 @@ const pages = ["Hôm nay", "Dự án", "Lịch", "Ghi chú", "Trợ lý AI"],
   DELETE = "Xóa mục",
   UNSAVED = "Chưa lưu thay đổi",
   SYNC = "Đồng bộ qua GitHub",
-  TRANSFER = "Sao lưu và chuyển dữ liệu";
+  TRANSFER = "Sao lưu và chuyển dữ liệu",
+  LIMIT =
+    "Mỗi ngày có tối đa ba việc ưu tiên. Hãy bỏ chọn một việc khác trước.";
 function Icon({
   label,
   click,
@@ -99,6 +102,8 @@ function Workspace() {
     connected = useSync((s) => s.repo !== null);
   const [page, nav] = usePage(pages),
     [panel, show] = useState(innerWidth >= 1150),
+    // The task whose details take the place of the assistant.
+    [taskId, select] = useState(""),
     [menu, toggle] = useState(false),
     // Something was being written when the app closed: go on there.
     [restored] = useState(loadDraft),
@@ -118,6 +123,9 @@ function Workspace() {
     [error, warn] = useState(""),
     [now, tick] = useState(() => new Date()),
     bottom = useRef<HTMLDivElement>(null);
+  const task = items.find((i) => i.id === taskId && i.kind === "task"),
+    /** Below this width the panel covers the page. */
+    covered = () => innerWidth < 1150 && (panel || !!task);
   const light = modal === SETTINGS ? profile.light : savedLight,
     writing = ["edit", DELETE, UNSAVED].includes(modal),
     changes = changedFields(draft, original),
@@ -150,10 +158,25 @@ function Workspace() {
       nav(p);
       toggle(false);
       open("");
+      select("");
       if (innerWidth < 1150) show(false);
+    },
+    closeTask = () => {
+      warn("");
+      select("");
+      if (innerWidth < 1150) show(false);
+    },
+    assist = (visible: boolean) => {
+      select("");
+      show(visible);
     },
     edit = (i: Item) => {
       warn("");
+      if (i.kind === "task" && i.id) {
+        select(i.id);
+        open("");
+        return;
+      }
       begin({ item: i, original: i });
       open("edit");
     },
@@ -179,21 +202,24 @@ function Workspace() {
     close = () => {
       warn("");
       const next =
-        modal === DELETE || modal === UNSAVED
-          ? "edit"
-          : modal === "edit" && unsaved
-            ? UNSAVED
-            : "";
+        modal === DELETE && draft.id === taskId
+          ? ""
+          : modal === DELETE || modal === UNSAVED
+            ? "edit"
+            : modal === "edit" && unsaved
+              ? UNSAVED
+              : "";
       open(next);
       return !next;
     },
     closeTop = () => {
-      if (modal) return close();
+      // The panel may still be open below the dialog.
+      if (modal) return close() && !covered();
       toggle(false);
-      show(false);
+      assist(false);
       return true;
     };
-  useLayer(!!modal || menu || (panel && innerWidth < 1150), closeTop);
+  useLayer(!!modal || menu || covered(), closeTop);
   useEffect(() => {
     function keydown(e: KeyboardEvent) {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
@@ -205,7 +231,8 @@ function Workspace() {
       if (e.key === "Escape") {
         if (!modal) {
           toggle(false);
-          show(false);
+          if (task) closeTask();
+          else show(false);
         }
         return;
       }
@@ -221,7 +248,7 @@ function Workspace() {
         e.preventDefault();
         edit(blank("task"));
       }
-      if (e.key === "a") show((p) => !p);
+      if (e.key === "a") assist(!!task || !panel);
       if (/^[1-5]$/.test(e.key)) go(pages[+e.key - 1]);
     }
     window.addEventListener("keydown", keydown);
@@ -308,7 +335,7 @@ function Workspace() {
               : "Bản thử chỉ hỗ trợ các câu hỏi gợi ý. Dữ liệu vẫn được giữ nguyên.";
     talk((c) => [...c, s, reply]);
     type("");
-    show(true);
+    assist(true);
   }
   const assistant = (
     <section className={"assistant " + (full ? "full" : "")}>
@@ -599,11 +626,20 @@ function Workspace() {
       !draft.title.trim() ||
       (kind === "note" && !draft.folder.trim()) ||
       (kind === "event" && (!draft.date || draft.end <= draft.time)),
-    limit =
-      kind === "task" &&
-      draft.focus &&
-      tasks.filter((i) => i.focus && i.date === draft.date && i.id !== draft.id)
+    crowded = (task: Item) =>
+      task.focus &&
+      tasks.filter((i) => i.focus && i.date === task.date && i.id !== task.id)
         .length >= 3,
+    limit = kind === "task" && crowded(draft),
+    updateTask = (changes: Partial<Item>) => {
+      // Start from what is saved, not from what is on screen.
+      const own = workspace.getState().items.find((i) => i.id === taskId);
+      if (!own) return;
+      const item = { ...own, ...changes };
+      if (("focus" in changes || "date" in changes) && crowded(item))
+        return warn(LIMIT);
+      save(item);
+    },
     saveDraft = () => {
       if (invalid || limit) return open("edit");
       const item = { ...draft, title: draft.title.trim() };
@@ -720,12 +756,15 @@ function Workspace() {
             <Search />
           </Icon>
           {!full && (
-            <Icon label="Bật hoặc tắt trợ lý" click={() => show(!panel)}>
-              <PanelRight className={panel ? "purple" : ""} />
+            <Icon
+              label="Bật hoặc tắt trợ lý"
+              click={() => assist(!!task || !panel)}
+            >
+              <PanelRight className={panel && !task ? "purple" : ""} />
             </Icon>
           )}
         </header>
-        {error && <p role="alert">{error}</p>}
+        {error && !task && <p role="alert">{error}</p>}
         {full ? (
           assistant
         ) : (
@@ -734,7 +773,12 @@ function Workspace() {
               {page === "Hôm nay" ? (
                 overview
               ) : page === "Dự án" ? (
-                <Projects items={items} edit={edit} move={commit} />
+                <Projects
+                  items={items}
+                  edit={edit}
+                  move={commit}
+                  selected={task?.id}
+                />
               ) : page === "Ghi chú" ? (
                 <Notes {...{ items, edit }} />
               ) : (
@@ -750,14 +794,30 @@ function Workspace() {
           </main>
         )}
       </div>
-      {panel && !full && (
+      {(task || (panel && !full)) && (
         <>
           <button
             className="shade overlay"
-            aria-label="Ẩn trợ lý"
-            onClick={() => show(false)}
+            aria-label={task ? "Ẩn chi tiết" : "Ẩn trợ lý"}
+            onClick={() => (task ? closeTask() : show(false))}
           />
-          {assistant}
+          {task ? (
+            <TaskPanel
+              key={task.id}
+              task={task}
+              projects={projects}
+              error={modal ? "" : error}
+              update={updateTask}
+              remove={() => {
+                warn("");
+                begin({ item: task, original: task });
+                open(DELETE);
+              }}
+              close={closeTask}
+            />
+          ) : (
+            assistant
+          )}
         </>
       )}
       <Dialog.Root
@@ -957,16 +1017,15 @@ function Workspace() {
                       />{" "}
                       Ưu tiên việc này vào ngày đến hạn
                     </label>
-                    {limit && (
-                      <p>
-                        Mỗi ngày có tối đa ba việc ưu tiên. Hãy bỏ chọn một việc
-                        khác trước.
-                      </p>
-                    )}
+                    {limit && <p>{LIMIT}</p>}
                   </>
                 )}
                 <label>
-                  {kind === "note" ? "Markdown" : "Mô tả"}
+                  {kind === "note"
+                    ? "Markdown"
+                    : kind === "task"
+                      ? "Ghi chú công việc"
+                      : "Mô tả"}
                   <textarea
                     rows={kind === "note" ? 9 : 3}
                     value={draft.body}

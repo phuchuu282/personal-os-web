@@ -993,10 +993,57 @@ aside {
     padding-bottom: calc(48px + env(safe-area-inset-bottom));
   }
 }
+.details .fields {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  gap: 14px;
+  padding: 18px 16px 0;
+}
+.details label {
+  font-size: 13px;
+  min-width: 0;
+}
+.details .pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.details :is(input:not([type="checkbox"]), textarea, select) {
+  display: block;
+  width: 100%;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  padding: 9px;
+  border-radius: 7px;
+  margin-top: 5px;
+}
+.details .pair :is(input, select) {
+  height: 40px;
+  padding-block: 0;
+}
+.details input.name {
+  font-size: 17px;
+  font-weight: 600;
+  margin-top: 0;
+}
+.details .note {
+  display: flex;
+  flex-direction: column;
+  flex: 1 0 240px;
+}
+.details textarea {
+  flex: 1;
+  resize: none;
+  line-height: 1.6;
+}
 /* iPhones zoom into anything smaller. */
 @media (pointer: coarse) {
   .composer textarea,
   .search input,
+  .details :is(input:not(.name), textarea, select),
   .dialog :is(input, textarea, select) {
     font-size: 16px;
   }

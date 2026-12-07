@@ -27,7 +27,8 @@ export function Projects({
   items,
   edit,
   move,
-}: Omit<Props, "save"> & { move: (m: Move) => void }) {
+  selected,
+}: Omit<Props, "save"> & { move: (m: Move) => void; selected?: string }) {
   const [archived, archive] = useState(false),
     projects = items.filter(
       (i) => i.kind === "project" && (i.status === "Archived") === archived,
@@ -124,7 +125,11 @@ export function Projects({
           </div>
           {list ? (
             tasks.map((i) => (
-              <button key={i.id} className="row" onClick={() => edit(i)}>
+              <button
+                key={i.id}
+                className={"row " + (i.id === selected ? "active" : "")}
+                onClick={() => edit(i)}
+              >
                 {i.title}
                 <small>
                   {vi(i.status)} · {fmt(i.date)}
@@ -132,7 +137,13 @@ export function Projects({
               </button>
             ))
           ) : (
-            <Board key={p.id} tasks={tasks} edit={edit} move={move} />
+            <Board
+              key={p.id}
+              tasks={tasks}
+              edit={edit}
+              move={move}
+              selected={selected}
+            />
           )}
         </>
       )}
@@ -142,7 +153,11 @@ export function Projects({
           {items
             .filter((i) => i.kind === "task" && !i.project)
             .map((i) => (
-              <button key={i.id} className="row" onClick={() => edit(i)}>
+              <button
+                key={i.id}
+                className={"row " + (i.id === selected ? "active" : "")}
+                onClick={() => edit(i)}
+              >
                 {i.title}
                 <small>
                   {vi(i.status)} · {fmt(i.date)}

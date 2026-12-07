@@ -59,10 +59,12 @@ function Card({
   item,
   edit,
   line,
+  selected,
 }: {
   item: Item;
   edit: (i: Item) => void;
   line: boolean;
+  selected: boolean;
 }) {
   const d = useDraggable({ id: item.id });
   return (
@@ -73,11 +75,12 @@ function Card({
       {...d.attributes}
       {...d.listeners}
       aria-label={"Di chuyển " + item.title}
-      aria-description="Kéo để di chuyển. Bấm để sửa công việc hoặc đổi trạng thái."
+      aria-description="Kéo để di chuyển. Bấm để mở chi tiết và ghi chú."
       onClick={() => edit(item)}
       onContextMenu={(e) => e.preventDefault()}
       className={
         "card boardCard " +
+        (selected ? "selected " : "") +
         (d.isDragging ? "dragSource " : "") +
         (line ? "insertBefore" : "")
       }
@@ -113,10 +116,12 @@ export function Board({
   tasks,
   edit,
   move,
+  selected,
 }: {
   tasks: Item[];
   edit: (i: Item) => void;
   move: (m: Move) => void;
+  selected?: string;
 }) {
   const [id, start] = useState(""),
     [drop, mark] = useState<Move | null>(null);
@@ -134,8 +139,8 @@ export function Board({
   return (
     <>
       <small className="boardHelp">
-        Kéo thẻ để đổi cột hoặc thứ tự. Bấm để sửa. Trên màn hình cảm ứng, nhấn
-        giữ rồi kéo.
+        Kéo thẻ để đổi cột hoặc thứ tự. Bấm để mở chi tiết và ghi chú. Trên màn
+        hình cảm ứng, nhấn giữ rồi kéo.
       </small>
       <DndContext
         sensors={sensors}
@@ -164,6 +169,7 @@ export function Board({
                     item={i}
                     edit={edit}
                     line={drop?.before === i.id}
+                    selected={i.id === selected}
                   />
                 ))}
             </Column>
