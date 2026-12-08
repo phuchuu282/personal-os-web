@@ -20,11 +20,19 @@ export interface State {
   failed: string | null;
 }
 
+/** Takes a deletion back, to the place everything had. */
+export interface Restore {
+  action: "restore";
+  ids: string[];
+  /** What the deletion left without a project: its id, and that of the project. */
+  links: [item: string, project: string][];
+}
+
 export type Change =
   | { action: "save"; item: Item }
-  | { action: "delete"; id: string }
-  /** Takes a deletion back, to the place it had. */
-  | { action: "restore"; id: string }
+  /** What belonged to a deleted project stays, without one. */
+  | { action: "delete"; ids: string[] }
+  | Restore
   | { action: "profile"; profile: Pick<Profile, "name" | "light"> }
   /** Adds the items that are missing here, and leaves all others alone. */
   | { action: "import"; items: Item[]; money?: Money[] }
@@ -73,6 +81,17 @@ export const visibleMoney = (data: Data): Money[] =>
     .filter(alive)
     .map(({ updatedAt: _u, deletedAt: _d, ...m }) => m as Money);
 
+/** What takes back the deletion of these, seen from before it. */
+export function undoDelete(items: Item[], ids: string[]): Restore {
+  return {
+    action: "restore",
+    ids,
+    links: items
+      .filter((i) => !ids.includes(i.id) && ids.includes(i.project))
+      .map((i) => [i.id, i.project]),
+  };
+}
+
 /** Returns the same object when there is nothing to change. */
 export function applyChange(data: Data, change: Change): Data {
   const stored = new Map(data.items.map((i) => [i.id, i]));
@@ -112,21 +131,27 @@ export function applyChange(data: Data, change: Change): Data {
       ]);
     }
     case "delete": {
-      const own = stored.get(change.id);
-      if (!own || !alive(own)) return data;
-      const linked = data.items.filter(
-        (i) => alive(i) && i.project === change.id,
-      );
+      const ids = new Set(change.ids),
+        live = data.items.filter(alive);
       return put([
-        deleted(own),
-        ...linked.map((i) => edited(i, { project: "" })),
+        ...live.filter((i) => ids.has(i.id)).map(deleted),
+        ...live
+          .filter((i) => !ids.has(i.id) && ids.has(i.project))
+          .map((i) => edited(i, { project: "" })),
       ]);
     }
     case "restore": {
-      const own = stored.get(change.id);
-      return own && !alive(own)
-        ? put([edited(own, { deletedAt: null })])
-        : data;
+      const ids = new Set(change.ids),
+        links = new Map(change.links);
+      return put([
+        ...data.items
+          .filter((i) => ids.has(i.id) && !alive(i))
+          .map((i) => edited(i, { deletedAt: null })),
+        // Unless it was put into another project in the meantime.
+        ...data.items
+          .filter((i) => links.has(i.id) && alive(i) && !i.project)
+          .map((i) => edited(i, { project: links.get(i.id) })),
+      ]);
     }
     case "move": {
       const live = data.items.filter(alive).sort(byOrder),

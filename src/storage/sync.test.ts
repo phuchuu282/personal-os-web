@@ -155,7 +155,7 @@ describe("sync between two devices", () => {
     pc.save({ id: "a", title: "A" });
     await pc.sync.syncNow();
     const phone = await connectedDevice();
-    pc.commit({ action: "delete", id: "a" });
+    pc.commit({ action: "delete", ids: ["a"] });
     await pc.sync.syncNow();
     await phone.sync.syncNow();
     await pc.sync.syncNow();
@@ -168,7 +168,7 @@ describe("sync between two devices", () => {
     pc.save({ ...blank("project"), id: "p", title: "Dự án" });
     await pc.sync.syncNow();
     const phone = await connectedDevice();
-    pc.commit({ action: "delete", id: "p" });
+    pc.commit({ action: "delete", ids: ["p"] });
     phone.save({ id: "a", title: "Việc", project: "p" });
     await pc.sync.syncNow();
     await phone.sync.syncNow();

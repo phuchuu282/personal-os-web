@@ -44,7 +44,7 @@ import {
   type Place,
   stages,
 } from "./lib/data";
-import { ProjectNav, Projects } from "./components/projects";
+import { type Picks, ProjectNav, Projects } from "./components/projects";
 import { Calendar, Notes } from "./components/views";
 import { Scene } from "./components/scene";
 import { Sheet } from "./components/sheet";
@@ -61,7 +61,7 @@ import { useLayer, usePage } from "./lib/history";
 import { HUGE, PHONE, ROOMY, useMedia, WIDE } from "./lib/media";
 import { keyDates, reminders } from "./lib/money";
 import { closePop, usePopOpen } from "./lib/pops";
-import type { Change } from "./lib/workspace";
+import { type Change, undoDelete } from "./lib/workspace";
 import { useSync, useSyncTrouble, useWorkspace, workspace } from "./store";
 const TODAY = "Hôm nay",
   PROJECTS = "Dự án",
@@ -75,6 +75,7 @@ const TODAY = "Hôm nay",
   SETTINGS = "Cài đặt",
   SEARCH = "Tìm kiếm và lệnh",
   DELETE = "Xóa mục",
+  DELETE_PROJECTS = "Xóa dự án",
   UNSAVED = "Chưa lưu thay đổi",
   SYNC = "Đồng bộ qua GitHub",
   TRANSFER = "Sao lưu và chuyển dữ liệu",
@@ -86,6 +87,8 @@ interface Toast {
   text: string;
   Icon: typeof Sun;
   undo?: () => void;
+  /** Milliseconds, where the usual time is too short. */
+  lasts?: number;
 }
 function Icon({
   label,
@@ -150,6 +153,11 @@ function Workspace() {
     [taskId, select] = useState(""),
     [menu, popup] = useState<{ id: string; at: Anchor } | null>(null),
     [toast, say] = useState<Toast | null>(null),
+    [picks, choose] = useState<Picks | null>(null),
+    // The projects that a dialog asks about.
+    [doomed, doom] = useState<Item[]>([]),
+    // Ctrl+Z still works when the toast is gone.
+    undoLast = useRef<(() => void) | null>(null),
     // What the pages show; "" is the usual.
     [place, pickPlace] = useState<Place>({
       project: "",
@@ -228,7 +236,10 @@ function Workspace() {
   }, [light, sky, phase]);
   useEffect(() => {
     if (!toast) return;
-    const timer = setTimeout(() => say(null), toast.undo ? 6000 : 4500);
+    const timer = setTimeout(
+      () => say(null),
+      toast.lasts ?? (toast.undo ? 6000 : 4500),
+    );
     return () => clearTimeout(timer);
   }, [toast]);
   useEffect(() => {
@@ -243,6 +254,7 @@ function Workspace() {
       popup(null);
       pickNote("");
       pickMonth("");
+      choose(null);
       browse(false);
       if (!wide) show(false);
     },
@@ -556,6 +568,29 @@ function Workspace() {
       if (saved && done) say({ ...done, undo: () => update(id, before) });
       return saved;
     },
+    /** Deletes at once, and offers the way back. */
+    discard = (gone: Item[], text: string) => {
+      const ids = gone.map((i) => i.id),
+        restore = undoDelete(workspace.getState().items, ids);
+      if (!commit({ action: "delete", ids })) return;
+      if (ids.includes(taskId)) select("");
+      choose(null);
+      const undo = () => {
+        undoLast.current = null;
+        const problem = workspace.commit(restore);
+        say(
+          problem
+            ? { text: problem, Icon: CircleAlert, undo }
+            : { text: "Đã khôi phục", Icon: CircleCheck },
+        );
+      };
+      undoLast.current = undo;
+      say({ text, Icon: Trash2, undo, lasts: 10000 });
+    },
+    naming = (gone: Item[], kind: string) =>
+      gone.length === 1
+        ? `Đã xóa “${gone[0].title}”`
+        : `Đã xóa ${gone.length} ${kind}`,
     act: TaskActions = {
       open: edit,
       toggle: (i) =>
@@ -579,15 +614,7 @@ function Workspace() {
           { text: `Đã dời “${i.title}” sang mai`, Icon: CalendarArrowUp },
         );
       },
-      remove: (i) => {
-        if (!commit({ action: "delete", id: i.id })) return;
-        if (i.id === taskId) select("");
-        say({
-          text: `Đã xóa “${i.title}”`,
-          Icon: Trash2,
-          undo: () => commit({ action: "restore", id: i.id }),
-        });
-      },
+      remove: (i) => discard([i], naming([i], "việc")),
       menu: (i, at) => popup({ id: i.id, at }),
     },
     star = (i: Item) =>
@@ -667,9 +694,23 @@ function Workspace() {
         else if (modal === "edit") close();
         return;
       }
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === "z" &&
+        undoLast.current &&
+        !modal &&
+        !(e.target as HTMLElement).isContentEditable &&
+        !/INPUT|TEXTAREA|SELECT/.test((e.target as HTMLElement).tagName)
+      ) {
+        e.preventDefault();
+        undoLast.current();
+        return;
+      }
       if (e.key === "Escape") {
         if (modal || closePop()) return;
         if (menuTask) popup(null);
+        else if (picks) choose(null);
         else if (drawer) browse(false);
         else assist(false);
         return;
@@ -700,14 +741,22 @@ function Workspace() {
       <ProjectNav
         pick={(to) => {
           pickPlace(to);
+          choose(null);
           browse(false);
           main.current?.scrollTo({ top: 0 });
         }}
         color={colorOf}
         search={palette}
-        {...{ items, place, edit }}
+        remove={(some) => {
+          warn("");
+          doom(some);
+          open(DELETE_PROJECTS);
+        }}
+        {...{ items, place, edit, picks, choose }}
       />
     ),
+    leaving = dialog === DELETE ? [draft] : doomed,
+    inside = tasks.filter((i) => leaving.some((p) => p.id === i.project)),
     groupNames = [
       ...groupsOf(tasks.filter((i) => i.project === draft.project)).keys(),
     ];
@@ -760,7 +809,13 @@ function Workspace() {
                 selected={task?.id}
                 browse={beside || docked ? undefined : () => browse(true)}
                 openSync={() => open(SYNC)}
-                {...{ items, today, place, edit, add, act }}
+                choose={(next) => {
+                  // The details would be in the way.
+                  if (next && !picks) select("");
+                  choose(next);
+                }}
+                remove={(some) => discard(some, naming(some, "việc"))}
+                {...{ items, today, place, edit, add, act, picks }}
               />
             ) : page === NOTES ? (
               <Notes
@@ -1112,17 +1167,38 @@ function Workspace() {
                   {!commands.length && "Không có kết quả"}
                 </div>
               </>
-            ) : dialog === DELETE ? (
+            ) : dialog === DELETE || dialog === DELETE_PROJECTS ? (
               <>
                 <p>
-                  Xóa “{draft.title}”? Các mục liên kết vẫn được giữ lại. Bạn
-                  không thể hoàn tác thao tác này.
+                  Xóa{" "}
+                  {leaving.length === 1
+                    ? `“${leaving[0].title}”`
+                    : leaving.length + " dự án"}
+                  ?{" "}
+                  {inside.length > 0 &&
+                    `Bên trong có ${inside.length} việc. Sự kiện và ghi chú liên kết vẫn được giữ lại. `}
+                  Xóa nhầm thì bấm Hoàn tác ngay sau đó.
                 </p>
-                <Button
-                  onClick={() => commit({ action: "delete", id: draft.id })}
-                >
-                  Xóa vĩnh viễn
-                </Button>
+                <div className="wrap">
+                  {inside.length > 0 && (
+                    <Button
+                      onClick={() =>
+                        discard(
+                          [...leaving, ...inside],
+                          `${naming(leaving, "dự án")} và ${inside.length} việc`,
+                        )
+                      }
+                    >
+                      Xóa dự án và {inside.length} việc
+                    </Button>
+                  )}
+                  <Button
+                    variant={inside.length ? "outline" : undefined}
+                    onClick={() => discard(leaving, naming(leaving, "dự án"))}
+                  >
+                    {inside.length ? "Chỉ xóa dự án, giữ việc" : "Xóa"}
+                  </Button>
+                </div>
               </>
             ) : (
               <form

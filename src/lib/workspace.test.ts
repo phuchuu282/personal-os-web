@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { createLocalStorage, DATA_KEY } from "../storage/localStorage";
 import { blank, type Item } from "./data";
-import { createWorkspace } from "./workspace";
+import { createWorkspace, undoDelete } from "./workspace";
 
 function memoryBackend() {
   const values = new Map<string, string>();
@@ -93,7 +93,7 @@ describe("workspace", () => {
 
   it("keeps the items of a deleted project", () => {
     save("a", { project: "p" });
-    workspace.commit({ action: "delete", id: "p" });
+    workspace.commit({ action: "delete", ids: ["p"] });
     expect(workspace.getState().items).toMatchObject([
       { id: "a", project: "" },
     ]);
@@ -102,13 +102,31 @@ describe("workspace", () => {
   it("takes a deletion back, to the place it had", () => {
     for (const id of "abc") save(id);
     const before = workspace.getState().items;
-    workspace.commit({ action: "delete", id: "b" });
+    workspace.commit({ action: "delete", ids: ["b"] });
     expect(find("b")).toBeUndefined();
-    workspace.commit({ action: "restore", id: "b" });
+    workspace.commit({ action: "restore", ids: ["b"], links: [] });
     expect(workspace.getState().items).toEqual(before);
     const counted = saves;
-    workspace.commit({ action: "restore", id: "b" });
+    workspace.commit({ action: "restore", ids: ["b"], links: [] });
     expect(saves).toBe(counted);
+  });
+
+  it("takes back the deletion of a project together with some of its tasks", () => {
+    for (const id of "abc") save(id, { project: "p", group: "g" });
+    save("q", { kind: "project", status: "Active" });
+    const before = workspace.getState().items,
+      ids = ["p", "a", "b"],
+      undo = undoDelete(before, ids);
+    workspace.commit({ action: "delete", ids });
+    expect(workspace.getState().items.map((i) => i.id)).toEqual(["c", "q"]);
+    expect(find("c").project).toBe("");
+    workspace.commit(undo);
+    expect(workspace.getState().items).toEqual(before);
+
+    workspace.commit({ action: "delete", ids });
+    save("c", { project: "q" });
+    workspace.commit(undo);
+    expect(find("c").project).toBe("q");
   });
 
   it("reports a failed save and does not show the unsaved change", () => {

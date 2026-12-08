@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { createPortal } from "react-dom";
 import {
   ChevronLeft,
   ChevronRight,
@@ -15,7 +16,9 @@ import {
   SlidersHorizontal,
   SquarePen,
   Star,
+  SquareCheck,
   Tags,
+  Trash2,
   X,
 } from "lucide-react";
 import { progress } from "../lib/blocks";
@@ -42,6 +45,19 @@ import { Button } from "./ui/button";
 
 const open = (i: Item) => i.status !== "Done";
 
+/** Choosing several of one kind, to delete them together. */
+export interface Picks {
+  kind: "task" | "project";
+  ids: string[];
+}
+const flip = (ids: string[], id: string) =>
+  ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id];
+const Box = ({ on }: { on: boolean }) => (
+  <span className={"pickBox " + (on ? "on" : "")} aria-hidden="true">
+    <Check />
+  </span>
+);
+
 /** All projects, and the groups of the one on screen. */
 export function ProjectNav({
   items,
@@ -50,6 +66,9 @@ export function ProjectNav({
   color,
   edit,
   search,
+  picks,
+  choose,
+  remove,
 }: {
   items: Item[];
   place: Place;
@@ -57,12 +76,18 @@ export function ProjectNav({
   color: (project: string) => string;
   edit: (i: Item) => void;
   search: () => void;
+  picks: Picks | null;
+  choose: (picks: Picks | null) => void;
+  remove: (projects: Item[]) => void;
 }) {
   const { project, loose, own } = lookUp(items, place),
     all = items.filter((i) => i.kind === "project"),
     [old, look] = useState(project?.status === "Archived"),
     [closed, fold] = useState<string[]>([]),
     projects = all.filter((i) => (i.status === "Archived") === old),
+    picking = picks?.kind === "project",
+    // Only what can be seen here.
+    picked = projects.filter((p) => picking && picks.ids.includes(p.id)),
     groups = groupsOf(own),
     here = project?.id ?? LOOSE,
     count = (some: Item[]) => some.filter(open).length,
@@ -117,9 +142,16 @@ export function ProjectNav({
           {projects.map((p) => (
             <button
               key={p.id}
-              aria-current={p === project ? "true" : undefined}
-              onClick={to({ project: p.id })}
+              role={picking ? "checkbox" : undefined}
+              aria-checked={picking ? picked.includes(p) : undefined}
+              aria-current={p === project && !picking ? "true" : undefined}
+              onClick={
+                picking
+                  ? () => choose({ ...picks, ids: flip(picks.ids, p.id) })
+                  : to({ project: p.id })
+              }
             >
+              {picking && <Box on={picked.includes(p)} />}
               <Mark title={p.title} color={color(p.id)} />
               <span>{p.title}</span>
               <Count
@@ -129,7 +161,7 @@ export function ProjectNav({
               />
             </button>
           ))}
-          {loose.length > 0 && !old && (
+          {loose.length > 0 && !old && !picking && (
             <button
               aria-current={!project ? "true" : undefined}
               onClick={to({ project: LOOSE })}
@@ -146,7 +178,7 @@ export function ProjectNav({
           )}
         </>,
       )}
-      {project && (
+      {project && !picking && (
         <>
           <button
             className="entry"
@@ -186,10 +218,51 @@ export function ProjectNav({
           </button>
         </>
       )}
-      <button className="new" onClick={() => edit(blank("project"))}>
-        <Plus />
-        Dự án mới
-      </button>
+      {picking ? (
+        <div className="foot">
+          <button
+            onClick={() =>
+              choose({
+                ...picks,
+                ids:
+                  picked.length === projects.length
+                    ? []
+                    : projects.map((p) => p.id),
+              })
+            }
+          >
+            <ListChecks />
+            {picked.length === projects.length && picked.length
+              ? "Bỏ chọn tất cả"
+              : "Chọn tất cả"}
+          </button>
+          <button
+            className="red"
+            disabled={!picked.length}
+            onClick={() => remove(picked)}
+          >
+            <Trash2 />
+            Xóa {picked.length || ""} dự án
+          </button>
+          <button onClick={() => choose(null)}>
+            <X />
+            Thôi chọn
+          </button>
+        </div>
+      ) : (
+        <div className="foot">
+          {projects.length > 0 && (
+            <button onClick={() => choose({ kind: "project", ids: [] })}>
+              <SquareCheck />
+              Chọn nhiều dự án
+            </button>
+          )}
+          <button className="new" onClick={() => edit(blank("project"))}>
+            <Plus />
+            Dự án mới
+          </button>
+        </div>
+      )}
     </>
   );
 }
@@ -224,17 +297,78 @@ function Row({
   shade,
   selected,
   act,
+  picked,
+  flip,
 }: {
   task: Item;
   today: string;
   shade?: string;
   selected: boolean;
   act: TaskActions;
+  /** undefined = not choosing */
+  picked?: boolean;
+  flip: () => void;
 }) {
   const done = !open(task),
     part = progress(task),
     Icon = stageIcons[task.status],
     left = task.date && !done ? daysUntil(task.date, today) : null;
+  const name = (
+      <>
+        <b className={done ? "strike" : ""}>
+          {task.title}
+          {task.focus && <Star className="star" aria-label="Ưu tiên" />}
+        </b>
+        {task.group && <small>{task.group}</small>}
+      </>
+    ),
+    cells = (
+      <>
+        <span className={"stageNow " + task.status.replace(" ", "")}>
+          <Icon />
+          {vi(task.status)}
+        </span>
+        <span className={"part " + (part ? "" : "zero")}>
+          <Bar part={part} />
+          <span>{Math.round(part * 100)}%</span>
+        </span>
+        <span className="level">
+          <Priority level={task.priority} />
+        </span>
+        <span className="when">{task.date ? fmt(task.date) : "—"}</span>
+        <span
+          className={
+            "left " +
+            (left === null ? "" : left < 0 ? "red" : left < 2 ? "gold" : "")
+          }
+        >
+          {left === null
+            ? "—"
+            : left < 0
+              ? "Quá " + -left + " ngày"
+              : left < 2
+                ? near(task.date, today)
+                : left + " ngày"}
+        </span>
+      </>
+    );
+  if (picked !== undefined)
+    return (
+      <div className="swipe">
+        <div className={"task row " + (picked ? "selected" : "")}>
+          <Box on={picked} />
+          <button
+            className="what"
+            role="checkbox"
+            aria-checked={picked}
+            onClick={flip}
+          >
+            {name}
+          </button>
+          {cells}
+        </div>
+      </div>
+    );
   return (
     <Swipe className="row" {...{ task, selected, act }}>
       {(press) => (
@@ -252,38 +386,9 @@ function Row({
             <Check />
           </button>
           <button className="what" onClick={press(act.open)}>
-            <b className={done ? "strike" : ""}>
-              {task.title}
-              {task.focus && <Star className="star" aria-label="Ưu tiên" />}
-            </b>
-            {task.group && <small>{task.group}</small>}
+            {name}
           </button>
-          <span className={"stageNow " + task.status.replace(" ", "")}>
-            <Icon />
-            {vi(task.status)}
-          </span>
-          <span className={"part " + (part ? "" : "zero")}>
-            <Bar part={part} />
-            <span>{Math.round(part * 100)}%</span>
-          </span>
-          <span className="level">
-            <Priority level={task.priority} />
-          </span>
-          <span className="when">{task.date ? fmt(task.date) : "—"}</span>
-          <span
-            className={
-              "left " +
-              (left === null ? "" : left < 0 ? "red" : left < 2 ? "gold" : "")
-            }
-          >
-            {left === null
-              ? "—"
-              : left < 0
-                ? "Quá " + -left + " ngày"
-                : left < 2
-                  ? near(task.date, today)
-                  : left + " ngày"}
-          </span>
+          {cells}
         </>
       )}
     </Swipe>
@@ -298,12 +403,16 @@ function Table({
   groups,
   selected,
   act,
+  picks,
+  choose,
 }: {
   tasks: Item[];
   today: string;
   groups: Map<string, string>;
   selected?: string;
   act: TaskActions;
+  picks?: string[];
+  choose: (ids: string[]) => void;
 }) {
   const [at, turn] = useState(0),
     pages = Math.ceil(tasks.length / PAGE),
@@ -326,6 +435,8 @@ function Table({
           task={i}
           shade={groups.get(i.group)}
           selected={i.id === selected}
+          picked={picks?.includes(i.id)}
+          flip={() => choose(flip(picks ?? [], i.id))}
           {...{ today, act }}
         />
       ))}
@@ -401,6 +512,9 @@ export function Projects({
   selected,
   browse,
   openSync,
+  picks,
+  choose,
+  remove,
 }: {
   items: Item[];
   today: string;
@@ -414,13 +528,17 @@ export function Projects({
   /** Opens the list of projects, where it is not beside the page. */
   browse?: () => void;
   openSync: () => void;
+  picks: Picks | null;
+  choose: (picks: Picks | null) => void;
+  remove: (tasks: Item[]) => void;
 }) {
   const { project, own } = lookUp(items, place),
     synced = useSync((s) => s.lastSyncedAt),
     trouble = useSyncTrouble(),
     [preferred, view] = useState(savedView),
-    // There is no board without a project, nor of what is done.
-    list = preferred || !project || place.done,
+    picking = picks?.kind === "task",
+    // There is no board without a project, nor of what is done. Choosing needs the list.
+    list = picking || preferred || !project || place.done,
     [withDone, include] = useState(false),
     [filter, narrow] = useState(anything),
     [filters, open1] = useState<HTMLElement | null>(null),
@@ -438,6 +556,8 @@ export function Projects({
     listed = some
       .filter((i) => (place.done ? !open(i) : withDone || open(i)))
       .sort(sorts.find(([name]) => name === filter.sort)![1]),
+    // What a filter hides must not be deleted with the rest.
+    picked = listed.filter((i) => picking && picks.ids.includes(i.id)),
     done = own.filter((i) => !open(i)).length,
     name = project?.title ?? "Chưa thuộc dự án",
     about =
@@ -504,7 +624,7 @@ export function Projects({
     </label>
   );
   return (
-    <div className="projectPage">
+    <div className={"projectPage " + (picking ? "picking" : "")}>
       <div className="crumbs">
         {browse ? <button onClick={browse}>Dự án</button> : "Dự án"}
         <ChevronRight />
@@ -555,9 +675,10 @@ export function Projects({
             {["Bảng", "Danh sách"].map((x, j) => (
               <button
                 key={x}
-                className={preferred === !!j ? "on" : ""}
-                aria-pressed={preferred === !!j}
+                className={list === !!j ? "on" : ""}
+                aria-pressed={list === !!j}
                 onClick={() => {
+                  if (picking) choose(null);
                   view(!!j);
                   try {
                     localStorage.setItem(VIEW, j ? "list" : "board");
@@ -586,6 +707,18 @@ export function Projects({
           <SlidersHorizontal />
           <span>Lọc</span>
         </button>
+        {(picking || own.length > 0) && (
+          <button
+            className={"control " + (picking ? "on" : "")}
+            aria-label="Chọn nhiều việc"
+            aria-pressed={picking}
+            title="Chọn nhiều việc"
+            onClick={() => choose(picking ? null : { kind: "task", ids: [] })}
+          >
+            <SquareCheck />
+            <span>Chọn</span>
+          </button>
+        )}
         <button className="control main" onClick={add}>
           <Plus />
           Việc mới
@@ -665,6 +798,8 @@ export function Projects({
             ...Object.values(filter),
           ].join()}
           tasks={listed}
+          picks={picking ? picks.ids : undefined}
+          choose={(ids) => choose({ kind: "task", ids })}
           {...{ today, groups, selected, act }}
         />
       ) : (
@@ -678,6 +813,45 @@ export function Projects({
                 : "Mọi việc ở đây đã xong."}
         </p>
       )}
+      {picking &&
+        // Not inside the page, which may move or hold on to it.
+        createPortal(
+          <div
+            className="pickBar glass"
+            role="toolbar"
+            aria-label="Việc đã chọn"
+          >
+            <span role="status">Đã chọn {picked.length}</span>
+            <button
+              disabled={!listed.length}
+              onClick={() =>
+                choose({
+                  kind: "task",
+                  ids:
+                    picked.length === listed.length
+                      ? []
+                      : listed.map((i) => i.id),
+                })
+              }
+            >
+              {picked.length && picked.length === listed.length
+                ? "Bỏ chọn"
+                : `Chọn cả ${listed.length}`}
+            </button>
+            <button
+              className="red"
+              disabled={!picked.length}
+              onClick={() => remove(picked)}
+            >
+              <Trash2 />
+              Xóa
+            </button>
+            <button aria-label="Thôi chọn" onClick={() => choose(null)}>
+              <X />
+            </button>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }
