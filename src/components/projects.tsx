@@ -537,8 +537,9 @@ export function Projects({
     trouble = useSyncTrouble(),
     [preferred, view] = useState(savedView),
     picking = picks?.kind === "task",
-    // There is no board without a project, nor of what is done. Choosing needs the list.
-    list = picking || preferred || !project || place.done,
+    // There is no board of what is done. Choosing needs the list.
+    // Tasks without a project get a board of their own.
+    list = picking || preferred || place.done,
     [withDone, include] = useState(false),
     [filter, narrow] = useState(anything),
     [filters, open1] = useState<HTMLElement | null>(null),
@@ -670,9 +671,9 @@ export function Projects({
         </span>
         {list && !place.done && doneToo}
         <span className="grow" />
-        {project && !place.done && (
+        {!place.done && (
           <div className="segments">
-            {["Bảng", "Danh sách"].map((x, j) => (
+            {["Kanban", "Bảng"].map((x, j) => (
               <button
                 key={x}
                 className={list === !!j ? "on" : ""}
@@ -785,7 +786,7 @@ export function Projects({
       )}
       {!list ? (
         <Board
-          key={project.id}
+          key={project?.id ?? LOOSE}
           tasks={some}
           {...{ today, act, move, selected }}
         />

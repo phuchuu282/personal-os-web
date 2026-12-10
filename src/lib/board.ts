@@ -18,7 +18,8 @@ export function ordersAfterMove(
   m: Move,
 ): Map<string, number> | null {
   const task = items.find((i) => i.id === m.id);
-  if (!task || task.kind !== "task" || !task.project) return null;
+  // Tasks without a project share one board, where project is "".
+  if (!task || task.kind !== "task") return null;
   const column = items.filter(
     (i) =>
       i.kind === "task" &&

@@ -170,6 +170,16 @@ describe("board", () => {
     expect(column("Todo")).toBe("cdba");
   });
 
+  it("moves tasks without a project on their own board", () => {
+    for (const id of "xy") save(id, { project: "" });
+    move("y", "Done");
+    move("x", "Done", "y");
+    const loose = (status: string) =>
+      [...column(status)].filter((id) => "xy".includes(id)).join("");
+    expect([loose("Todo"), loose("Done")]).toEqual(["", "xy"]);
+    expect(column("Todo")).toBe("abcd");
+  });
+
   it("moves between columns, also into an empty one", () => {
     move("b", "Done");
     move("a", "Done", "b");
